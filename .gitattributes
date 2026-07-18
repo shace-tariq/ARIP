@@ -1,0 +1,23 @@
+# Normalize line endings across platforms. LF in the repo everywhere so
+# shell scripts and Docker entrypoints stay valid inside Linux containers.
+* text=auto eol=lf
+
+# Explicitly LF for files that must be LF at runtime.
+*.sh   text eol=lf
+*.py   text eol=lf
+*.ts   text eol=lf
+*.tsx  text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+Dockerfile text eol=lf
+
+# Binary files — never touch.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.traineddata binary
