@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { getHealth } from "@/lib/api/client";
 import type { HealthResponse } from "@/types";
 
@@ -20,8 +22,22 @@ export default async function Home() {
           Talent Intelligence Platform
         </h1>
         <p className="mt-2 text-sm opacity-70">
-          M0 walking skeleton — frontend ↔ backend connectivity check.
+          Frontend ↔ backend connectivity check.
         </p>
+        <div className="mt-4 flex gap-3 text-sm">
+          <Link
+            href="/login"
+            className="rounded-md bg-black px-4 py-2 font-medium text-white dark:bg-white dark:text-black"
+          >
+            Sign in
+          </Link>
+          <Link
+            href="/dashboard"
+            className="rounded-md border border-black/15 px-4 py-2 dark:border-white/20"
+          >
+            Dashboard
+          </Link>
+        </div>
       </div>
 
       <div className="rounded-lg border border-black/10 p-5 dark:border-white/15">

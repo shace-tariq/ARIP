@@ -69,9 +69,24 @@ cd backend
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install ".[dev]"
 cp .env.example .env
+alembic upgrade head                 # create schema + seed roles/permissions
 uvicorn app.main:app --reload        # API on :8000
 arq app.workers.main.WorkerSettings  # worker (separate terminal)
 ```
+
+**Database migrations (Alembic):**
+
+```bash
+alembic upgrade head                 # apply all migrations
+alembic revision --autogenerate -m "message"   # create a new migration
+alembic downgrade -1                 # roll back one migration
+```
+
+The initial migration seeds two system roles — `admin` and `recruiter` —
+and their permissions. Registering (`POST /api/v1/auth/register`) creates a
+new organization and its first (admin) user. See
+[docs/adr/0002-authentication-and-csrf-strategy.md](docs/adr/0002-authentication-and-csrf-strategy.md)
+for the token/CSRF design.
 
 ### Frontend
 

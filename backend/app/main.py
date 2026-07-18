@@ -1,8 +1,8 @@
 """FastAPI application factory (§4).
 
 Wires together configuration, structured logging, the Trace-ID middleware,
-CORS, exception handlers, the metrics endpoint, health probes, and the
-versioned API router. Business routers are added in later milestones.
+security headers, CORS, rate limiting, exception handlers, the metrics
+endpoint, health probes, and the versioned API router.
 """
 
 from __future__ import annotations
@@ -10,8 +10,10 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from slowapi.errors import RateLimitExceeded
 
 from app import __version__
 from app.api.health import router as health_router
@@ -19,6 +21,8 @@ from app.api.v1.router import api_router
 from app.core.config import get_settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import configure_logging, get_logger
+from app.core.middleware import SecurityHeadersMiddleware
+from app.core.rate_limit import limiter
 from app.observability.metrics import metrics_endpoint
 from app.observability.trace import TraceIDMiddleware
 
@@ -45,19 +49,38 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=__version__,
-        description="Talent Intelligence Platform API (M0 walking skeleton).",
+        description="Talent Intelligence Platform API.",
         lifespan=lifespan,
     )
 
-    # Trace-ID must be outermost so every downstream log line carries it.
-    app.add_middleware(TraceIDMiddleware)
+    # Rate limiting (slowapi): attach the limiter and its error handler.
+    app.state.limiter = limiter
+
+    @app.exception_handler(RateLimitExceeded)
+    async def _rate_limit_handler(request: Request, exc: RateLimitExceeded) -> JSONResponse:
+        return JSONResponse(
+            status_code=429,
+            media_type="application/problem+json",
+            content={
+                "type": "about:blank#rate_limited",
+                "title": "Too Many Requests",
+                "status": 429,
+                "detail": "Rate limit exceeded. Please retry later.",
+                "code": "rate_limited",
+            },
+        )
+
+    # Middleware order: last added runs first. Trace-ID must be outermost so
+    # every downstream log line and response carries the id.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
-        allow_credentials=True,
+        allow_credentials=True,  # required so the browser sends the refresh cookie
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(TraceIDMiddleware)
 
     register_exception_handlers(app)
 

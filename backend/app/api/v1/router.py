@@ -9,8 +9,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-api_router = APIRouter()
+from app.api.v1.routers import auth
 
-# Example for future milestones:
-#   from app.api.v1.routers import auth
-#   api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
+api_router = APIRouter()
+api_router.include_router(auth.router, prefix="/auth", tags=["auth"])

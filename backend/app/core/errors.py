@@ -30,6 +30,24 @@ class AppError(Exception):
         super().__init__(self.detail)
 
 
+class AuthenticationError(AppError):
+    status_code = 401
+    title = "Unauthorized"
+    code = "unauthorized"
+
+
+class PermissionDeniedError(AppError):
+    status_code = 403
+    title = "Forbidden"
+    code = "forbidden"
+
+
+class ConflictError(AppError):
+    status_code = 409
+    title = "Conflict"
+    code = "conflict"
+
+
 def _problem(request: Request, status: int, title: str, code: str, detail: str) -> JSONResponse:
     return JSONResponse(
         status_code=status,

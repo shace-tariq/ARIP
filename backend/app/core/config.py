@@ -42,10 +42,33 @@ class Settings(BaseSettings):
     # ---- API ----
     cors_origins: str = Field(default="http://localhost:3000")
 
+    # ---- Auth / JWT (§14, M1) ----
+    # NOTE: override jwt_secret in every real environment via env var.
+    jwt_secret: str = Field(default="dev-insecure-change-me")
+    jwt_algorithm: str = Field(default="HS256")
+    access_token_ttl_minutes: int = Field(default=15)
+    refresh_token_ttl_days: int = Field(default=7)
+
+    # ---- Refresh-token cookie (§14) ----
+    refresh_cookie_name: str = Field(default="tip_refresh")
+    cookie_secure: bool = Field(default=False)  # True behind HTTPS in prod
+    cookie_domain: str | None = Field(default=None)
+    cookie_samesite: str = Field(default="strict")
+
+    # ---- Rate limiting ----
+    # "memory://" for single-process/dev/tests; redis:// in production.
+    rate_limit_storage_uri: str = Field(default="memory://")
+    rate_limit_auth: str = Field(default="10/minute")
+
     @property
     def cors_origin_list(self) -> list[str]:
         """CORS origins as a list (env supplies a comma-separated string)."""
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def refresh_cookie_path(self) -> str:
+        """Scope the refresh cookie to the refresh endpoint only."""
+        return "/api/v1/auth"
 
     @property
     def is_production(self) -> bool:

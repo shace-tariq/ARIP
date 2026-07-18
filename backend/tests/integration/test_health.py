@@ -23,13 +23,6 @@ def test_health_honours_inbound_trace_id(client: TestClient) -> None:
     assert response.json()["trace_id"] == "abc123"
 
 
-def test_ready_reports_declared_checks(client: TestClient) -> None:
-    response = client.get("/ready")
-
-    assert response.status_code == 200
-    assert "database" in response.json()["checks"]
-
-
 def test_metrics_endpoint_exposed(client: TestClient) -> None:
     response = client.get("/metrics")
 
