@@ -10,6 +10,15 @@ on:
       - "backend/**"
       - ".github/workflows/backend-ci.yml"
 
+# Least privilege: workflow only needs to read the repo.
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same ref to save CI minutes.
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     working-directory: backend
