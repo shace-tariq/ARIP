@@ -1,13 +1,16 @@
 # Talent Intelligence Platform
 
-AI-powered candidate matching, ranking, and recruiter intelligence.
+An ML portfolio project: semantic resume search and AI-assisted candidate
+matching over an async ingestion pipeline.
 
-> **Status: M2 — ingestion & parsing.** Infrastructure (M0), identity &
-> authentication (M1), and resume upload/parsing (M2) are in place: upload a
-> resume, it's parsed (PDF/DOCX/TXT/image, OCR fallback) into a structured
-> candidate with matched skills. Embeddings, ranking, and AI features arrive
-> in later milestones. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for
-> the full design and milestone plan.
+> **Status: M4 — AI resume matching.** End to end: upload a resume (PDF/
+> DOCX/TXT/image, OCR fallback) → background worker parses it into a
+> structured candidate and generates Sentence-Transformer embeddings →
+> create a job description (embedded on the spot) → semantic search ranks
+> candidates by cosine similarity (pgvector/HNSW) → AI match scoring
+> combines semantic similarity, skill overlap, and experience alignment
+> into a transparent score, narrated by an LLM (Claude, or the offline Mock
+> provider by default). See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Stack
 
@@ -18,7 +21,9 @@ AI-powered candidate matching, ranking, and recruiter intelligence.
 | Database | PostgreSQL + pgvector |
 | Cache / Queue | Redis (+ arq workers) |
 | Object storage | MinIO (S3-compatible) |
-| ML | Sentence-Transformers / PyTorch (embeddings), Generation Engine (LLM) |
+| Embeddings | Sentence-Transformers (`all-MiniLM-L6-v2`, 384-dim) |
+| Vector search | pgvector (HNSW, cosine) |
+| LLM | Anthropic Claude (Mock provider by default, no key required) |
 
 ## Repository layout (top level)
 
@@ -91,6 +96,32 @@ and their permissions. Registering (`POST /api/v1/auth/register`) creates a
 new organization and its first (admin) user. See
 [docs/adr/0002-authentication-and-csrf-strategy.md](docs/adr/0002-authentication-and-csrf-strategy.md)
 for the token/CSRF design.
+
+**Try the ML pipeline** (after registering and grabbing an access token):
+
+```bash
+# Upload a resume — parsed + embedded by the worker
+curl -X POST localhost:8000/api/v1/resumes -H "Authorization: Bearer $TOKEN" \
+  -F "file=@resume.pdf"
+
+# Create a job description — embedded immediately
+curl -X POST localhost:8000/api/v1/jobs -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Backend Engineer","raw_text":"Python, AWS, Docker, 5+ years"}'
+
+# Semantic search: rank resumes against a job by cosine similarity
+curl -X POST localhost:8000/api/v1/search -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"job_id":"<job_id>","limit":10}'
+
+# AI match: score + skill overlap + LLM explanation for one candidate
+curl -X POST localhost:8000/api/v1/match -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"job_id":"<job_id>","candidate_id":"<candidate_id>"}'
+```
+
+By default `GENERATION_PROVIDER=mock` (deterministic, offline, no API key).
+Set `GENERATION_PROVIDER=claude` and `ANTHROPIC_API_KEY=...` in `.env` for
+real LLM-written match explanations.
 
 ### Frontend
 

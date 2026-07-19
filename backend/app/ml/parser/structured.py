@@ -63,7 +63,8 @@ def _guess_full_name(lines: list[str]) -> str:
     return ""
 
 
-def _guess_years_experience(text: str) -> int | None:
+def guess_years_experience(text: str) -> int | None:
+    """Best-effort "N years" extraction — reused for job requirements (M4)."""
     matches = [int(m.group(1)) for m in _YEARS_RE.finditer(text)]
     return max(matches) if matches else None
 
@@ -77,7 +78,7 @@ def extract_structured(
     email_match = _EMAIL_RE.search(text)
     phone_match = _PHONE_RE.search(text)
     full_name = _guess_full_name(lines)
-    years_experience = _guess_years_experience(text)
+    years_experience = guess_years_experience(text)
     skills = skill_dictionary.match(text)
     summary = " ".join(lines[:3])[:500]
 

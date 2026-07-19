@@ -78,7 +78,13 @@ class ResumeService:
             return UploadResult(resume=existing, is_new=False)
 
         mime_type = _MIME_BY_EXTENSION[ext]
+        # Generate the id explicitly (rather than relying on the mapper's
+        # default=uuid.uuid4, which only resolves at flush time) so the
+        # storage key is correct *before* the first flush — otherwise two
+        # uploads in the same transaction would both key off `None` and
+        # silently overwrite each other's object in storage.
         resume = existing or Resume(
+            id=uuid.uuid4(),
             org_id=org_id,
             uploaded_by=uploaded_by,
             original_filename=filename,

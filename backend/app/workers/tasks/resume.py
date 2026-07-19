@@ -1,13 +1,14 @@
-"""`parse_resume` arq task (§9).
+"""`parse_resume` arq task (§9, §8).
 
 Sequence: fetch bytes from storage -> extract text (OCR fallback as needed)
--> structured/skill extraction -> persist candidate + candidate_skills
-(transactional) -> status=parsed. Any failure sets status=failed with a
-truncated error message and is retriable (a fresh upload/enqueue reruns
-this task; the row is reused since `file_hash` dedup returns the same id).
+-> structured/skill extraction -> persist candidate + candidate_skills ->
+embed chunks (full/summary/skills) into `resume_embeddings` -> status=parsed.
+Any failure sets status=failed with a truncated error message and is
+retriable (a fresh upload/enqueue reruns this task; the row is reused since
+`file_hash` dedup returns the same id).
 
 Each extraction stage is a pure function (app.ml.parser); this task only
-sequences them and owns the DB/storage IO, per §9 design point.
+sequences them and owns the DB/storage/embedding IO, per §9 design point.
 """
 
 from __future__ import annotations
@@ -20,19 +21,34 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import storage
 from app.core.logging import get_logger
 from app.db.session import get_sessionmaker
-from app.ml.parser import SkillDictionary, extract_structured, extract_text
+from app.ml.embedder import get_embedder
+from app.ml.parser import SkillDictionary, StructuredResume, extract_structured, extract_text
 from app.ml.parser.base import UnsupportedDocumentTypeError
 from app.models.candidate import Candidate
 from app.models.candidate_skill import CandidateSkill
 from app.models.resume import STATUS_FAILED, STATUS_PARSED, STATUS_PARSING, Resume
+from app.models.resume_embedding import CHUNK_FULL, CHUNK_SKILLS, CHUNK_SUMMARY, ResumeEmbedding
 from app.repositories.audit_log import AuditLogRepository
 from app.repositories.candidate import CandidateRepository
 from app.repositories.resume import ResumeRepository
+from app.repositories.resume_embedding import ResumeEmbeddingRepository
 from app.repositories.skill import SkillRepository
 
 logger = get_logger(__name__)
 
 _MAX_ERROR_LEN = 1000
+
+
+def _build_chunks(full_text: str, structured: StructuredResume) -> list[tuple[str, str]]:
+    """Multi-granularity chunks (§7) — only the sections M2's heuristic
+    extraction actually produces (no separate "experience" section yet)."""
+    chunks = [(CHUNK_FULL, full_text)]
+    if structured.summary:
+        chunks.append((CHUNK_SUMMARY, structured.summary))
+    if structured.skills:
+        skills_text = ", ".join(s.canonical_name for s in structured.skills)
+        chunks.append((CHUNK_SKILLS, skills_text))
+    return chunks
 
 
 async def parse_resume(ctx: dict[str, Any], resume_id: str) -> str:
@@ -84,6 +100,26 @@ async def parse_resume(ctx: dict[str, Any], resume_id: str) -> str:
                 if m.canonical_name in skill_by_name
             ]
 
+            # Candidate needs a persisted id before embedding rows can FK to it.
+            await session.flush()
+
+            embedder = get_embedder()
+            chunks = _build_chunks(extracted.text, structured)
+            vectors = await embedder.embed([content for _, content in chunks])
+            embedding_rows = [
+                ResumeEmbedding(
+                    candidate_id=candidate.id,
+                    chunk_type=chunk_type,
+                    content=content,
+                    embedding=vector,
+                    model_version=embedder.model_name,
+                )
+                for (chunk_type, content), vector in zip(chunks, vectors, strict=True)
+            ]
+            await ResumeEmbeddingRepository(session).replace_for_candidate(
+                candidate.id, embedding_rows
+            )
+
             resume.raw_text = extracted.text
             resume.status = STATUS_PARSED
 
@@ -96,6 +132,7 @@ async def parse_resume(ctx: dict[str, Any], resume_id: str) -> str:
                     "used_ocr": structured.used_ocr,
                     "skills_matched": len(structured.skills),
                     "parse_confidence": structured.parse_confidence,
+                    "chunks_embedded": len(chunks),
                 },
             )
             await session.commit()

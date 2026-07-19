@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from functools import lru_cache
 
 from fastapi import Depends, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -18,7 +17,8 @@ from app.core.errors import AuthenticationError, PermissionDeniedError
 from app.core.queue import JobQueue, get_arq_pool
 from app.core.security import TokenError, decode_access_token
 from app.db.session import get_sessionmaker
-from app.ml.generation import GenerationEngine, build_engine
+from app.ml.generation import GenerationEngine
+from app.ml.generation import get_generation_engine as _get_generation_engine
 from app.models.user import User
 from app.repositories.user import UserRepository
 from app.services.auth_service import ClientContext
@@ -32,10 +32,9 @@ async def get_db() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-@lru_cache
 def get_generation_engine() -> GenerationEngine:
-    """Process-wide GenerationEngine (built from settings)."""
-    return build_engine()
+    """Process-wide GenerationEngine (shared with app.services.match_service)."""
+    return _get_generation_engine()
 
 
 async def get_queue() -> JobQueue:

@@ -30,6 +30,10 @@ dependencies = [
     "python-docx>=1.1",        # DOCX text extraction (§9)
     "pytesseract>=0.3.10",     # OCR fallback (§9) - requires tesseract-ocr binary
     "pillow>=10.4",            # image handling for OCR
+    # Semantic search & AI matching (M3/M4).
+    "sentence-transformers>=3.0", # resume/job embeddings (§8)
+    "pgvector>=0.3",              # pgvector SQLAlchemy type + comparator
+    "anthropic>=0.40",            # Claude generation provider (§21)
 ]
 
 [project.optional-dependencies]

@@ -26,5 +26,12 @@ class CandidateRepository(OrgScopedRepository[Candidate]):
         )
         return result.scalar_one_or_none()
 
+    async def list_by_ids(self, org_id: uuid.UUID, ids: list[uuid.UUID]) -> list[Candidate]:
+        """Organization-scoped bulk fetch, used to hydrate search results."""
+        if not ids:
+            return []
+        result = await self.session.execute(self._scoped(org_id).where(Candidate.id.in_(ids)))
+        return list(result.scalars().all())
+
     def add(self, candidate: Candidate) -> None:
         self.session.add(candidate)

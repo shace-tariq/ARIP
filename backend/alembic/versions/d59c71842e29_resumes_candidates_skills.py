@@ -87,8 +87,8 @@ def _seed_skills() -> None:
         sa.column("canonical_name", sa.String),
         sa.column("aliases", sa.JSON),
         sa.column("category", sa.String),
-        sa.column("created_at", sa.DateTime),
-        sa.column("updated_at", sa.DateTime),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("updated_at", sa.DateTime(timezone=True)),
     )
     op.bulk_insert(
         skills,

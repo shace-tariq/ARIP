@@ -19,6 +19,7 @@ from app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 if TYPE_CHECKING:
     from app.models.candidate_skill import CandidateSkill
     from app.models.resume import Resume
+    from app.models.resume_embedding import ResumeEmbedding
 
 
 class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -44,5 +45,8 @@ class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     resume: Mapped[Resume] = relationship(back_populates="candidate")
     skills: Mapped[list[CandidateSkill]] = relationship(
+        back_populates="candidate", cascade="all, delete-orphan", lazy="selectin"
+    )
+    embeddings: Mapped[list[ResumeEmbedding]] = relationship(
         back_populates="candidate", cascade="all, delete-orphan", lazy="selectin"
     )

@@ -5,8 +5,8 @@ configured provider and emits a uniform observability log line (token/cost
 capture lives here so it is provider-agnostic — §28).
 
 `build_engine` is the single place that maps the `GENERATION_PROVIDER`
-setting to a concrete provider. M0 wires only "mock"; adding a real vendor
-later is a one-line registration and does not touch calling code.
+setting to a concrete provider — selection is config-driven, so adding a
+vendor is a one-line registration that never touches calling code.
 """
 
 from __future__ import annotations
@@ -18,14 +18,17 @@ from app.ml.generation.base import (
     GenerationRequest,
     GenerationResult,
 )
+from app.ml.generation.providers.claude import ClaudeProvider
 from app.ml.generation.providers.mock import MockProvider
 
 logger = get_logger(__name__)
 
-# Registry of available providers. Later milestones add: claude, openai,
-# gemini, ollama. Keeping this table here keeps selection config-driven.
+# Registry of available providers. OpenAI/Gemini/Ollama are documented in
+# the architecture (§21) but not implemented — out of scope for the
+# ML-portfolio pivot, which prioritizes one real, working integration.
 _PROVIDERS: dict[str, type[GenerationProvider]] = {
     "mock": MockProvider,
+    "claude": ClaudeProvider,
 }
 
 

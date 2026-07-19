@@ -69,8 +69,8 @@ def _seed_rbac() -> None:
         sa.column("id", sa.Uuid),
         sa.column("code", sa.String),
         sa.column("description", sa.String),
-        sa.column("created_at", sa.DateTime),
-        sa.column("updated_at", sa.DateTime),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("updated_at", sa.DateTime(timezone=True)),
     )
     roles = sa.table(
         "roles",
@@ -78,8 +78,8 @@ def _seed_rbac() -> None:
         sa.column("name", sa.String),
         sa.column("description", sa.String),
         sa.column("is_system", sa.Boolean),
-        sa.column("created_at", sa.DateTime),
-        sa.column("updated_at", sa.DateTime),
+        sa.column("created_at", sa.DateTime(timezone=True)),
+        sa.column("updated_at", sa.DateTime(timezone=True)),
     )
     role_permissions = sa.table(
         "role_permissions",

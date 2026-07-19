@@ -41,8 +41,21 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = Field(default=10)
     ocr_min_chars_per_page: int = Field(default=20)  # below this, trigger OCR fallback
 
-    # ---- Generation Engine (§21). M0 implements only "mock". ----
+    # ---- Generation Engine (§21). Providers: mock (default), claude. ----
     generation_provider: str = Field(default="mock")
+    anthropic_api_key: str = Field(default="")
+    anthropic_model: str = Field(default="claude-sonnet-4-5")
+
+    # ---- Embedder (§8, M3). Providers: sentence-transformers (default), fake. ----
+    embedding_provider: str = Field(default="sentence-transformers")
+    embedding_model: str = Field(default="all-MiniLM-L6-v2")
+    embedding_dimension: int = Field(default=384)  # must match embedding_model's output dim
+    search_default_limit: int = Field(default=10)
+
+    # ---- Matching (§11, M4) ----
+    match_semantic_weight: float = Field(default=0.5)
+    match_skill_weight: float = Field(default=0.3)
+    match_experience_weight: float = Field(default=0.2)
 
     # ---- API ----
     cors_origins: str = Field(default="http://localhost:3000")
