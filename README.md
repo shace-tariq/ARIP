@@ -131,22 +131,46 @@ Directory** in its Vercel settings):
    | `SUPABASE_SERVICE_ROLE_KEY` | from Supabase Settings → API |
    | `SUPABASE_STORAGE_BUCKET` | `resumes` |
    | `JWT_SECRET` | a random 32+ byte string |
-   | `CORS_ORIGINS` | your frontend's Vercel URL, e.g. `https://your-app.vercel.app` |
+   | `CORS_ORIGINS` | your frontend's exact Vercel URL, e.g. `https://your-app.vercel.app` (no trailing slash) |
+   | `COOKIE_SAMESITE` | `none` |
+   | `COOKIE_SECURE` | `true` |
    | `GENERATION_PROVIDER` | `mock` (default, no key) or `claude` |
    | `ANTHROPIC_API_KEY` | only if `GENERATION_PROVIDER=claude` |
    | `EMBEDDING_PROVIDER` | `sentence-transformers` |
 
+   > **Why `COOKIE_SAMESITE=none`:** the frontend and backend are two
+   > separate Vercel projects on different `*.vercel.app` subdomains, which
+   > browsers treat as different *sites* (not just different origins) —
+   > the default `COOKIE_SAMESITE=strict` would silently prevent the
+   > refresh-token cookie from ever being sent back to the backend, breaking
+   > login/session-restore. `SameSite=None` requires `Secure`, hence both
+   > must be set together. (If you later put both projects under one custom
+   > domain as same-site subdomains, e.g. `app.example.com` /
+   > `api.example.com`, `strict` works again and is the stricter default.)
+
 4. Deploy. Your API is live at `https://<backend-project>.vercel.app`.
 
-   > **Function size note:** `sentence-transformers` (with its `torch`
-   > dependency) is a large package. Vercel's Python runtime has a
-   > per-function size limit; if the deployment exceeds it, the practical
-   > fixes are (a) use Vercel's higher size-limit tier if available on your
-   > plan, or (b) swap the embedder for a hosted embeddings API behind the
-   > same `Embedder` interface (`app/ml/embedder/`) — the abstraction is
-   > already there for exactly this kind of swap. This is a known,
-   > documented trade-off of running a real transformer model inside a
-   > serverless function, not a bug.
+   > **Function size note:** `sentence-transformers` pulls in `torch`, a
+   > large package — `requirements.txt` pins the CPU-only build (via
+   > `--extra-index-url https://download.pytorch.org/whl/cpu`) to avoid
+   > pulling the much larger CUDA/NVIDIA wheel stack, but the combined
+   > bundle (torch + transformers + pymupdf + pillow) may still approach or
+   > exceed Vercel's per-function size limit. If the deployment fails or is
+   > rejected for size, the practical fixes are (a) use a higher size-limit
+   > tier if available on your plan, or (b) swap the embedder for a hosted
+   > embeddings API behind the same `Embedder` interface
+   > (`app/ml/embedder/`) — the abstraction already exists for this swap.
+   > This is a known, documented trade-off, not a bug.
+   >
+   > **OCR note:** the OCR fallback (`pytesseract`) shells out to the
+   > system `tesseract-ocr` binary, which Vercel's Python runtime does not
+   > provide and cannot install (no apt/system-package step in the build).
+   > OCR-dependent uploads (scanned PDFs, direct images, or any PDF whose
+   > text layer is too sparse) will fail parsing in this deployment and the
+   > resume will end up with `status=failed` and an error message — this is
+   > a known, accepted limitation of hosting the backend on Vercel, not a
+   > crash or data-loss risk. Text-native PDFs, DOCX, and TXT resumes are
+   > unaffected and parse/embed/search/match normally.
 
 ### Frontend
 
@@ -161,11 +185,11 @@ That's it — no Docker, no servers to manage, no queue to provision.
 ## 3. Local development (no Docker)
 
 You need a Supabase project (steps above) — there's no local Postgres/MinIO
-stack anymore. Optionally install `tesseract-ocr` locally for OCR fallback
-(the Vercel Python runtime environment already has system packages needed
-by `pytesseract`'s pure-Python dependencies; for local dev: `apt install
+stack anymore. Install `tesseract-ocr` locally for OCR fallback: `apt install
 tesseract-ocr` / `brew install tesseract` / the
-[Windows installer](https://github.com/UB-Mannheim/tesseract/wiki)).
+[Windows installer](https://github.com/UB-Mannheim/tesseract/wiki). (Note:
+Vercel's Python runtime does *not* provide this binary — see the OCR note in
+§2 above; OCR only works in local dev under this deployment setup.)
 
 ### Backend
 
@@ -229,6 +253,8 @@ LLM-written match explanations.
 | `SUPABASE_STORAGE_BUCKET` | no (default `resumes`) | Storage bucket for uploaded resumes |
 | `JWT_SECRET` | yes | Secret for signing access tokens |
 | `CORS_ORIGINS` | yes | Comma-separated allowed browser origins |
+| `COOKIE_SAMESITE` | no (default `strict`) | Set to `none` when frontend/backend are on different Vercel projects (different sites); requires `COOKIE_SECURE=true` |
+| `COOKIE_SECURE` | no (default `false`) | Set to `true` in production (required if `COOKIE_SAMESITE=none`) |
 | `GENERATION_PROVIDER` | no (default `mock`) | `mock` or `claude` |
 | `ANTHROPIC_API_KEY` | only if `claude` | Anthropic API key |
 | `ANTHROPIC_MODEL` | no | default `claude-sonnet-4-5` |

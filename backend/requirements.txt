@@ -1,6 +1,8 @@
 # Vercel's Python runtime installs from requirements.txt. This mirrors
 # [project.dependencies] in pyproject.toml (the source of truth for local
-# dev / CI, installed there via `pip install ".[dev]"`) — keep both in sync.
+# dev / CI, installed there via `pip install ".[dev]"`) — keep both in sync,
+# with one deliberate exception: the CPU-only torch pin below, which exists
+# only to fit Vercel's serverless function size limit (see next comment).
 fastapi>=0.115
 uvicorn[standard]>=0.32
 pydantic[email]>=2.9
@@ -19,6 +21,13 @@ pymupdf>=1.24
 python-docx>=1.1
 pytesseract>=0.3.10
 pillow>=10.4
+# sentence-transformers pulls in torch. The default PyPI torch wheel bundles
+# the CUDA/NVIDIA runtime stack (multiple GB unpacked) which is both useless
+# on Vercel (CPU-only, no GPU) and almost certainly over the function size
+# limit. Pinning to the CPU-only build from PyTorch's own index keeps the
+# deployed bundle as small as it can be for this dependency.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.2,<3
 sentence-transformers>=3.0
 pgvector>=0.3
 anthropic>=0.40

@@ -1,541 +1,625 @@
-# Talent Intelligence Platform — Project Handoff Document
+# Talent Intelligence Platform — Complete Project Handoff Document
 
-**Generated:** end of a long implementation session, at context-window limit.
-**Purpose:** allow a brand-new Claude conversation to continue this project
-with zero loss of context. Read this document fully before taking any action.
+**Audience:** GPT-5, in a brand-new conversation, with zero prior context on
+this repository. This document is written as a technical design/handoff
+document, not a conversation summary. It is intended to be the **only**
+context you need to continue development immediately, without asking the
+user for missing information.
 
-**⚠️ MOST IMPORTANT FACT: a large amount of work in this document (the
-entire "infrastructure simplification pivot" — removing Docker/Redis/ARQ/
-MinIO, adding Supabase, synchronous upload flow, Vercel config, README
-rewrite) is UNCOMMITTED in the git working tree.** The last git commit
-(`06d61ae`) only contains M3/M4 (semantic search + AI matching) on the old
-Docker/Redis/ARQ/MinIO architecture. Everything described in this document
-as "the pivot" exists as uncommitted file changes. **Commit this work first**
-before doing anything else (see §16 Pending Tasks).
-
----
-
-## 1. Project Overview
-
-**Talent Intelligence Platform** is an ML/NLP portfolio project (originally
-scoped as a production SaaS, later explicitly repositioned by the user as a
-**GitHub portfolio piece** demonstrating machine learning engineering skills
-— NOT a production system). Its purpose is to showcase:
-
-- Resume parsing (PDF/DOCX/TXT/image) with OCR fallback
-- NLP structured/skill extraction
-- Sentence-Transformer embeddings
-- pgvector semantic search (HNSW, cosine similarity)
-- Hybrid AI resume/job matching (semantic + skill overlap + experience alignment)
-- LLM-grounded match explanations (real Claude integration, or offline Mock)
-
-The project went through two major phases:
-
-1. **Phases M0–M4**: built as a fairly complete modular-monolith SaaS with
-   JWT auth, RBAC, Docker Compose, Redis, ARQ background workers, MinIO
-   object storage, semantic search, and AI matching.
-2. **The "pivot"** (most recent work, uncommitted): the user redefined the
-   goal as "ML portfolio project, must be trivially deployable." This
-   triggered ripping out ALL infrastructure that existed only to support
-   asynchronous processing (Docker Compose, Redis, ARQ, MinIO) and replacing
-   it with **Supabase** (Postgres + pgvector + Storage) and a **fully
-   synchronous** request flow, targeting **Vercel** (frontend + backend
-   Python runtime) as the deployment platform. All ML functionality was
-   preserved — only the transport/infrastructure layer was simplified.
-
-**Major technologies (current, post-pivot):**
-- Backend: FastAPI (Python 3.12), SQLAlchemy 2.0 (async), Alembic, Pydantic v2
-- Database: Supabase Postgres + pgvector extension (HNSW indexes)
-- Storage: Supabase Storage (via official `supabase-py` async client)
-- Embeddings: `sentence-transformers` (`all-MiniLM-L6-v2`, 384-dim), with a
-  deterministic `FakeEmbedder` for tests
-- LLM: Anthropic Claude (via `anthropic` SDK) behind a provider-agnostic
-  "Generation Engine" abstraction; a `Mock` provider is the zero-config default
-- Parsing: PyMuPDF (PDF), python-docx (DOCX), pytesseract (OCR), Pillow
-- Auth: JWT access tokens + rotating refresh tokens (httpOnly cookie), Argon2id
-- Frontend: Next.js (App Router), TypeScript, TailwindCSS, shadcn/ui conventions
-- Deployment target: Vercel (two projects: frontend + backend), Supabase (DB + Storage)
-- No Docker, no Redis, no message queue, no background workers (post-pivot)
+**Generated:** during the deployment-planning phase, immediately after the
+"infrastructure simplification pivot" was committed and before any live
+deployment was attempted. Read this document in full before making any code
+change, and re-verify any specific claim against the actual repository state
+before acting on it (file paths, line numbers, and exact config values can
+drift — treat this document as a map, not a guarantee).
 
 ---
 
-## 2. Current Architecture
+# Executive Summary
+
+**Talent Intelligence Platform** (working name; repo folder is
+`AI Resume Intelligence Platform`) is a backend-heavy **ML/NLP portfolio
+project**. It implements a real, working pipeline for:
+
+- Resume upload and parsing (PDF/DOCX/TXT/image, with OCR fallback)
+- Heuristic/dictionary-based structured and skill extraction
+- Sentence-Transformer embeddings, stored natively in Postgres via `pgvector`
+- Semantic search (cosine similarity, HNSW index)
+- Hybrid AI resume-to-job matching (semantic + skill overlap + experience
+  alignment), with an LLM-generated explanation grounded strictly in
+  pre-computed facts
+
+It is built as a FastAPI (Python 3.12) + SQLAlchemy 2.0 (async) + Alembic
+backend, with a minimal Next.js (App Router, TypeScript, Tailwind) frontend
+that currently only implements auth/dashboard pages — **no frontend UI
+exists yet for resumes, jobs, search, or match** (those features are fully
+functional via the API only).
+
+**Current development stage:** all ML/backend feature work (5 milestones,
+described below) is complete and committed. The project went through a
+major, now-committed architectural pivot away from a Docker/Redis/ARQ/MinIO
+"production SaaS" shape toward a minimal, synchronous, Supabase+Vercel
+"portfolio deployment" shape. The project is now in the **pre-live-deployment
+phase**: a deployment audit has been performed, several deployment-only bug
+fixes have been made and are sitting **uncommitted** in the working tree
+(see "Current Git Status" below), and no live deployment (real Supabase
+project, real Vercel project) has been attempted yet in this environment.
+
+**Current architecture (post-pivot):** FastAPI backend (targeting Vercel's
+Python serverless runtime — a deliberately-accepted-risk decision, explained
+in detail below), Next.js frontend (Vercel), Supabase Postgres+pgvector
+(database), Supabase Storage (file storage). No Docker, no Redis, no message
+queue, no background workers anywhere in the current design. Everything
+that used to be an async background job (resume parse → OCR → extract →
+embed) now happens synchronously inside a single HTTP request.
+
+**Overall status:** functionally complete and well-tested (52 automated
+tests passing, `ruff` clean, `mypy --strict` clean, extensive manual
+verification against a real Postgres+pgvector Docker container standing in
+for Supase). **Never yet deployed or tested against a real Supabase project
+or a real Vercel project.** The single biggest open risk is whether the
+backend will actually deploy/run correctly on Vercel's Python runtime, given
+OCR's system-binary dependency and the size of the `sentence-transformers`/
+`torch` dependency chain — this is a **known, user-accepted risk**, not an
+oversight (see "Deployment" section).
+
+---
+
+# Project Goal
+
+This project is explicitly **NOT** intended to become a production SaaS. It
+was originally scoped that way (see "Completed Work" — M0-M4 were built as a
+fairly complete modular-monolith SaaS), but the user explicitly repositioned
+it mid-project as:
+
+> A GitHub portfolio piece, demonstrating machine learning engineering
+> skills, for use in internship/job applications. NOT a production system.
+
+Its primary purpose is to **demonstrate, in real working code** (not just
+described in a README):
+
+- Machine learning engineering fundamentals
+- NLP (structured/skill extraction from unstructured text)
+- Resume parsing (multi-format: PDF, DOCX, TXT, images)
+- OCR (scanned-document fallback)
+- Embeddings (Sentence-Transformers)
+- Semantic search (cosine similarity over dense vectors)
+- Vector databases (pgvector, native Postgres extension, HNSW indexing)
+- LLM integration (a real, working Claude integration, not just a mock)
+
+## Architectural decisions driven specifically by this "portfolio, not SaaS" goal
+
+1. **The entire infrastructure pivot** (removing Docker Compose, Redis, ARQ
+   background workers, and MinIO; replacing with Supabase + a fully
+   synchronous request flow) — the user's exact words were that the project
+   needed to be "trivially deployable" for a portfolio, and none of that
+   infrastructure exists to serve the ML story; it only existed to support
+   horizontal scalability and async processing, which a portfolio demo does
+   not need and which makes it much harder for a reviewer (e.g. a hiring
+   manager) to spin up or view live.
+2. **Synchronous resume processing** (upload → parse → OCR → extract →
+   embed all inside one HTTP request/response cycle) was chosen over
+   background jobs for the same reason: it removes an entire category of
+   infrastructure (queue, worker process, job status polling) that has
+   nothing to do with the ML content being showcased.
+3. **No LLM-based structured extraction** — only regex/dictionary-based
+   heuristic extraction was implemented for resume parsing. This was a
+   deliberate scope decision from M2 onward: using a Mock LLM provider (the
+   zero-config default) to "extract" structured data from real candidate
+   resumes would write meaningless placeholder text into records, which
+   would look broken/fake in a portfolio demo. The Generation Engine
+   abstraction is still LLM-provider-agnostic and a real Claude provider was
+   built (for match explanations, where grounding constraints make Mock vs.
+   real LLM output equally valid), but resume/job extraction deliberately
+   stayed rule-based.
+4. **No Model Registry, Feature Store, Prompt Registry, Evaluation
+   Framework, or RAG-pipeline infrastructure** — explicitly skipped per a
+   mid-project instruction to "prioritize ML over infra." These exist only
+   as empty placeholder packages with explanatory docstrings
+   (`app/ml/{registry,rag,eval,features,explain}/`), not as built features.
+   This was a deliberate scope cut, not an oversight — the ML *techniques*
+   (parsing, embedding, search, matching) are real and complete; the
+   surrounding MLOps *infrastructure* was intentionally left unbuilt because
+   it doesn't change what's being demonstrated to a reviewer.
+5. **`MatchResult` simplified to one table** (not the original architecture
+   doc's two-table `match_runs`/`match_results` batch-tracking design) —
+   direct candidate-vs-job matches computed on demand, no batch-run history.
+   Simpler to demo, same ML content.
+6. **Transparent, explainable match scoring** (a fixed weighted sum of
+   semantic/skill/experience scores, not a black-box model) was treated as a
+   first-class requirement — for a portfolio piece, being able to explain
+   *why* a match score is what it is, in the README and in the API response
+   itself, is more valuable than a marginally more sophisticated but opaque
+   scoring model.
+7. **Strictly-grounded LLM explanations** — the LLM is only ever asked to
+   *narrate* pre-computed facts (it receives the already-computed score,
+   matched/missing skills, and years of experience as text in the prompt,
+   and is instructed not to invent anything). This was carried through the
+   entire project specifically so the "LLM integration" portfolio claim is
+   genuine and defensible in an interview (no hallucinated facts to explain
+   away), not just a demo gimmick.
+8. **Default embedding model is `all-MiniLM-L6-v2`** (small, fast, 384-dim)
+   rather than a larger/more accurate model — chosen for fast CI/local
+   iteration and small footprint, consistent with "portfolio project that
+   needs to be easy to run," not "production semantic search system."
+
+---
+
+# Repository Structure
 
 ```
-                    ┌─────────────────────┐
-   Browser  ──────▶ │   Frontend (Vercel)   │
-                    │   Next.js App Router  │
-                    └──────────┬───────────┘
-                               │ HTTPS / JSON
-                               ▼
-                    ┌─────────────────────┐
-                    │   Backend (Vercel)    │
-                    │  FastAPI, Python      │
-                    │  runtime — ONE ASGI   │
-                    │  serverless function  │
-                    └─────┬───────────┬─────┘
-                           │           │
-              ┌────────────┘           └────────────┐
-              ▼                                      ▼
-   ┌─────────────────────┐              ┌─────────────────────┐
-   │   Supabase Postgres   │              │  Supabase Storage    │
-   │   + pgvector (HNSW)   │              │  (resume files)      │
-   └─────────────────────┘              └─────────────────────┘
+AI Resume Intelligence Platform/
+├── PROJECT_HANDOFF.md          ← this document (the authoritative handoff)
+├── README.md                   ← user-facing docs: setup, Supabase config,
+│                                  Vercel deployment steps, curl API examples,
+│                                  full environment variable reference
+├── .env.example                ← root-level env template (Supabase vars)
+├── package-lock.json           ← STRAY/accidental file, empty, untracked —
+│                                  see "Current Git Status"; not part of the
+│                                  project, was likely produced by running
+│                                  `npm install` at the repo root by mistake
+│                                  instead of inside frontend/
+├── docs/
+│   ├── ARCHITECTURE.md         ← ORIGINAL enterprise-SaaS design document
+│   │                              (700+ lines). Now has a prominent
+│   │                              "⚠️ Superseded" banner at the top pointing
+│   │                              to README.md. The rest of the document is
+│   │                              UNCHANGED — kept as historical record of
+│   │                              the pre-pivot architecture. Do not treat
+│   │                              its body text as current truth; only the
+│   │                              banner is current.
+│   └── adr/
+│       ├── 0001-record-architecture-decisions.md
+│       └── 0002-authentication-and-csrf-strategy.md   ← still fully
+│           accurate: describes the JWT-access + rotating-refresh-cookie +
+│           reuse-detection design, unaffected by the pivot.
+├── .github/workflows/
+│   ├── backend-ci.yml          ← ruff, mypy, pytest on every push/PR
+│   └── frontend-ci.yml         ← lint, typecheck, build
+├── backend/
+│   ├── pyproject.toml          ← SOURCE OF TRUTH for backend dependencies
+│   │                              and tool config (ruff, mypy, pytest).
+│   │                              Local/CI install: `pip install ".[dev]"`.
+│   ├── requirements.txt        ← Vercel-specific dependency list. Must be
+│   │                              manually kept in sync with
+│   │                              [project.dependencies] in pyproject.toml,
+│   │                              WITH ONE DELIBERATE, DOCUMENTED EXCEPTION:
+│   │                              it pins a CPU-only torch build via
+│   │                              `--extra-index-url
+│   │                              https://download.pytorch.org/whl/cpu` +
+│   │                              `torch>=2.2,<3`, which pyproject.toml does
+│   │                              not need (local dev doesn't care about
+│   │                              Vercel's function size limit).
+│   ├── vercel.json             ← Vercel Python runtime config: routes every
+│   │                              path to api/index.py, sets
+│   │                              `maxLambdaSize: 250mb`.
+│   ├── .vercelignore           ← trims tests/alembic/datasets/prompts/venvs
+│   │                              out of the deployed function bundle.
+│   ├── .env.example            ← backend-specific env template
+│   ├── api/
+│   │   └── index.py            ← Vercel ASGI entrypoint: `from app.main
+│   │                              import app`. This is the file Vercel's
+│   │                              `@vercel/python` builder detects.
+│   ├── alembic/
+│   │   ├── env.py              ← async Alembic environment, wired to
+│   │   │                          `app.core.config.get_settings().database_url`
+│   │   │                          and `app.db.base.Base.metadata`.
+│   │   └── versions/           ← 4 migrations, described in full in
+│   │                              "Database" section below. MUST be applied
+│   │                              in filename/revision order via
+│   │                              `alembic upgrade head`.
+│   ├── app/
+│   │   ├── main.py              ← FastAPI app factory (`create_app()`) +
+│   │   │                           module-level `app = create_app()` for
+│   │   │                           ASGI servers/Vercel to import. Wires
+│   │   │                           CORS, security headers, rate limiting,
+│   │   │                           trace-ID middleware, exception handlers,
+│   │   │                           health router, `/metrics`, versioned API
+│   │   │                           router.
+│   │   ├── core/
+│   │   │   ├── config.py        ← `Settings` (pydantic-settings), one
+│   │   │   │                       `@lru_cache`d `get_settings()` singleton.
+│   │   │   │                       All env vars are declared here with
+│   │   │   │                       defaults — see "Environment Variables".
+│   │   │   ├── security.py      ← Argon2id password hashing, JWT
+│   │   │   │                       encode/decode helpers.
+│   │   │   ├── storage.py       ← Supabase Storage client wrapper (async
+│   │   │   │                       `supabase-py`). Lazy singleton client.
+│   │   │   │                       `put_bytes`/`get_bytes`/`ensure_bucket`/
+│   │   │   │                       `get_client`. Raises
+│   │   │   │                       `StorageObjectNotFoundError` on missing
+│   │   │   │                       keys. This REPLACED a MinIO
+│   │   │   │                       implementation; interface unchanged so
+│   │   │   │                       callers didn't need to change.
+│   │   │   ├── rate_limit.py    ← slowapi `Limiter`, in-process memory
+│   │   │   │                       storage (no Redis). Docstring still
+│   │   │   │                       correctly describes this as adequate for
+│   │   │   │                       a single-instance/serverless deployment.
+│   │   │   ├── logging.py       ← structlog configuration (JSON in prod,
+│   │   │   │                       console in dev).
+│   │   │   ├── errors.py        ← RFC 9457 `problem+json` exception
+│   │   │   │                       handlers.
+│   │   │   └── middleware.py    ← `SecurityHeadersMiddleware` (X-Frame-
+│   │   │                           Options, X-Content-Type-Options, etc.).
+│   │   ├── db/
+│   │   │   ├── session.py       ← lazy async engine (`get_engine()`) +
+│   │   │   │                       sessionmaker (`get_sessionmaker()`) +
+│   │   │   │                       `get_session()` (unused, dead code, see
+│   │   │   │                       "Known Issues"). As of the latest
+│   │   │   │                       uncommitted fix, `get_engine()` uses
+│   │   │   │                       `NullPool` + `connect_args=
+│   │   │   │                       {"statement_cache_size": 0}` — required
+│   │   │   │                       for compatibility with Supabase's
+│   │   │   │                       pgbouncer transaction pooler (see
+│   │   │   │                       "Important Decisions").
+│   │   │   ├── base.py          ← SQLAlchemy `Base` declarative class.
+│   │   │   └── types.py         ← `EmbeddingVector`: a dialect-aware
+│   │   │                           `TypeDecorator` — resolves to
+│   │   │                           `pgvector.sqlalchemy.Vector(dim)` on
+│   │   │                           Postgres, plain `JSON` (list[float]) on
+│   │   │                           any other dialect (only SQLite, used by
+│   │   │                           hermetic tests via
+│   │   │                           `Base.metadata.create_all`).
+│   │   ├── models/               ← 18 SQLAlchemy ORM model files — one per
+│   │   │                            table, see "Database" section for the
+│   │   │                            full list and schema.
+│   │   ├── repositories/         ← one per aggregate; org-scoped data
+│   │   │                            access. `OrgScopedRepository` base
+│   │   │                            class enforces "never leak another
+│   │   │                            organization's rows" at the query
+│   │   │                            layer.
+│   │   ├── services/
+│   │   │   ├── auth_service.py       ← register/login/refresh/logout,
+│   │   │   │                            refresh-token rotation + reuse/
+│   │   │   │                            theft detection.
+│   │   │   ├── resume_service.py     ← THE most important file for the ML
+│   │   │   │                            pipeline. `upload_and_process()`
+│   │   │   │                            does upload → hash-dedup check →
+│   │   │   │                            storage write → DB checkpoint
+│   │   │   │                            commit → text extraction → OCR
+│   │   │   │                            fallback → structured extraction →
+│   │   │   │                            skill matching → embedding →
+│   │   │   │                            persistence, all synchronously.
+│   │   │   │                            This function used to be split
+│   │   │   │                            between the API-triggered "upload"
+│   │   │   │                            step and a separate arq worker
+│   │   │   │                            task — the pivot merged them.
+│   │   │   ├── job_service.py        ← create + embed a job description
+│   │   │   │                            (always synchronous, even
+│   │   │   │                            pre-pivot — cheap single-text
+│   │   │   │                            embedding).
+│   │   │   ├── search_service.py     ← semantic search orchestration.
+│   │   │   └── match_service.py      ← AI matching orchestration (scores +
+│   │   │                                 LLM explanation).
+│   │   ├── ml/
+│   │   │   ├── parser/
+│   │   │   │   ├── base.py           ← shared types/exceptions.
+│   │   │   │   ├── extract.py        ← `extract_text()`: PyMuPDF for PDF
+│   │   │   │   │                        (per-page, OCR fallback if a
+│   │   │   │   │                        page's text layer is sparse),
+│   │   │   │   │                        python-docx for DOCX, UTF-8 decode
+│   │   │   │   │                        for TXT, direct `pytesseract` OCR
+│   │   │   │   │                        for standalone images.
+│   │   │   │   └── structured.py     ← `extract_structured()`: regex
+│   │   │   │                            (email/phone/years-of-experience),
+│   │   │   │                            heuristic name guess,
+│   │   │   │                            `SkillDictionary.match()` (48-entry
+│   │   │   │                            dictionary, longest-alias-first,
+│   │   │   │                            word-boundary regex, evidence
+│   │   │   │                            snippets), confidence scoring.
+│   │   │   │                            `guess_years_experience()` is
+│   │   │   │                            exported/public and reused verbatim
+│   │   │   │                            for job descriptions in M4 — no
+│   │   │   │                            separate JD-parsing pipeline
+│   │   │   │                            exists.
+│   │   │   ├── embedder/
+│   │   │   │   ├── base.py           ← `Embedder` Protocol,
+│   │   │   │   │                        `cosine_similarity()` util (used
+│   │   │   │   │                        both for the non-Postgres test
+│   │   │   │   │                        fallback search path and for M4
+│   │   │   │   │                        match scoring).
+│   │   │   │   ├── sentence_transformer.py  ← real embedder. Lazy model
+│   │   │   │   │                        loading/caching, encoding offloaded
+│   │   │   │   │                        via `asyncio.to_thread`. The
+│   │   │   │   │                        `sentence-transformers` import
+│   │   │   │   │                        itself is deferred into the loader
+│   │   │   │   │                        function so importing this module
+│   │   │   │   │                        never forces the heavy torch
+│   │   │   │   │                        dependency onto a process that only
+│   │   │   │   │                        uses the Fake embedder (e.g. tests).
+│   │   │   │   ├── fake.py           ← `FakeEmbedder`: deterministic,
+│   │   │   │   │                        offline, hashing-trick
+│   │   │   │   │                        bag-of-words (not pure random
+│   │   │   │   │                        hashing) so cosine similarity still
+│   │   │   │   │                        meaningfully tracks vocabulary
+│   │   │   │   │                        overlap. Used by all tests.
+│   │   │   │   └── __init__.py       ← `get_embedder()` lazy singleton,
+│   │   │   │                            selects implementation via
+│   │   │   │                            `EMBEDDING_PROVIDER` setting.
+│   │   │   │                            `reset_embedder()` for test
+│   │   │   │                            isolation.
+│   │   │   ├── generation/
+│   │   │   │   ├── base.py           ← `GenerationProvider` Protocol,
+│   │   │   │   │                        `GenerationRequest`/
+│   │   │   │   │                        `GenerationResult`/`Message`
+│   │   │   │   │                        dataclasses.
+│   │   │   │   ├── engine.py         ← `GenerationEngine` facade,
+│   │   │   │   │                        `build_engine()`/
+│   │   │   │   │                        `get_generation_engine()` lazy
+│   │   │   │   │                        singleton.
+│   │   │   │   └── providers/
+│   │   │   │       ├── mock.py       ← zero-config default, deterministic
+│   │   │   │       │                    echo, no external calls.
+│   │   │   │       └── claude.py     ← real `anthropic` SDK
+│   │   │   │                            (`AsyncAnthropic`) integration.
+│   │   │   │                            Extracts system messages into
+│   │   │   │                            Anthropic's top-level `system`
+│   │   │   │                            param. Includes a rough per-model
+│   │   │   │                            $/token cost estimator (best
+│   │   │   │                            effort, not billing-grade).
+│   │   │   └── {registry,rag,eval,features,explain}/  ← EMPTY placeholder
+│   │   │                            packages with explanatory docstrings.
+│   │   │                            Deliberately never implemented (see
+│   │   │                            "Project Goal" §4). Do not be surprised
+│   │   │                            by these being empty — that is
+│   │   │                            intentional, not incomplete work.
+│   │   ├── api/
+│   │   │   ├── deps.py           ← `get_db` (session dependency),
+│   │   │   │                        `get_current_user` (JWT decode + user
+│   │   │   │                        load with eager-loaded
+│   │   │   │                        roles→permissions),
+│   │   │   │                        `require_permissions(*codes)`
+│   │   │   │                        dependency factory, `get_generation_engine`.
+│   │   │   ├── health.py         ← `/health` (liveness, no checks) and
+│   │   │   │                        `/ready` (readiness, checks DB
+│   │   │   │                        connectivity only — no Redis check
+│   │   │   │                        anymore).
+│   │   │   └── v1/
+│   │   │       ├── router.py     ← aggregates all sub-routers under
+│   │   │       │                    `/api/v1`.
+│   │   │       ├── routers/      ← auth, resumes, candidates, jobs,
+│   │   │       │                    search, match — one file each.
+│   │   │       └── schemas/      ← envelope, auth, resume, job, search,
+│   │   │                            match — Pydantic request/response
+│   │   │                            models.
+│   │   └── observability/
+│   │       ├── trace.py          ← `TraceIDMiddleware`: honors an inbound
+│   │       │                        trace-ID header, stamps it on every log
+│   │       │                        line and response.
+│   │       └── metrics.py        ← Prometheus `/metrics` endpoint.
+│   └── tests/
+│       ├── conftest.py           ← REWRITTEN in the pivot: in-memory
+│       │                            SQLite (`StaticPool`, single shared
+│       │                            connection) via `Base.metadata
+│       │                            .create_all` (NOT via Alembic).
+│       │                            `FakeStorage` (in-memory dict)
+│       │                            monkeypatched over
+│       │                            `app.core.storage.{put_bytes,
+│       │                            get_bytes}`. `FakeEmbedder`
+│       │                            monkeypatched over `get_embedder` at
+│       │                            both import sites that resolve it
+│       │                            directly:
+│       │                            `app.services.resume_service` and
+│       │                            `app.services.job_service`. RBAC (10
+│       │                            permissions, 2 roles) and 7 test
+│       │                            skills seeded per-test. Rate limiter
+│       │                            globally disabled. Tests override the
+│       │                            `get_db` FastAPI dependency directly —
+│       │                            `app/db/session.py::get_engine()` is
+│       │                            NEVER called by the test suite (it is
+│       │                            exclusively the production/asyncpg
+│       │                            code path). No queue/arq patching
+│       │                            (removed in the pivot — there's no
+│       │                            queue anymore).
+│       ├── unit/                 ← security, parser (extract+structured),
+│       │                            embedder, db_types.
+│       └── integration/          ← auth, readiness, resumes, search, match.
+└── frontend/
+    ├── next.config.ts            ← minimal; the Docker-era
+    │                                `output: "standalone"` setting was
+    │                                removed in the pivot (irrelevant/
+    │                                counterproductive on Vercel).
+    ├── .env.example
+    ├── package-lock.json         ← the REAL frontend lockfile (distinct
+    │                                from the stray root-level one).
+    └── src/
+        ├── app/
+        │   ├── page.tsx                          ← landing page, shows
+        │   │                                         live backend health.
+        │   ├── (auth)/login/page.tsx              ← login form.
+        │   └── (dashboard)/{layout,dashboard/page}.tsx  ← protected shell,
+        │                                              shows logged-in
+        │                                              user's roles/
+        │                                              permissions.
+        ├── lib/
+        │   ├── api/client.ts      ← thin typed fetch wrapper. Access token
+        │   │                         held in memory (module-level
+        │   │                         variable, never localStorage).
+        │   │                         Refresh token cookie sent via
+        │   │                         `credentials: "include"`. A 401
+        │   │                         triggers exactly one transparent
+        │   │                         refresh-and-retry. Unwraps the
+        │   │                         `{data, meta}` envelope. Implements
+        │   │                         ONLY register/login/logout/
+        │   │                         restoreSession/getCurrentUser/
+        │   │                         getHealth — **no resume/job/search/
+        │   │                         match calls exist client-side yet.**
+        │   ├── auth/context.tsx   ← React auth context; does silent
+        │   │                         session restore via the refresh
+        │   │                         cookie on mount.
+        │   └── utils.ts
+        └── components/{providers.tsx, ui/, features/}
 ```
+
+---
+
+# Technology Stack
 
 ### Frontend
-- Next.js 15.1.6 (App Router), React 19, TypeScript, TailwindCSS 3.4.
-- Only M1-era pages exist: `/` (landing, shows backend health), `/login`
-  (auth form), `/dashboard` (protected shell showing user roles/permissions).
-- **No UI exists yet for resumes, jobs, search, or match** (M2–M4 features
-  are backend/API-only; nothing in the frontend calls those endpoints).
-- Client auth context (`src/lib/auth/context.tsx`) does silent session
-  restore via the refresh cookie on mount.
-- API client (`src/lib/api/client.ts`) is a thin typed fetch wrapper
-  (register/login/logout/restoreSession/getCurrentUser/getHealth only —
-  no resume/job/search/match calls implemented client-side).
+- **Next.js** 15.1.6 (App Router)
+- **React** 19.0.0 / react-dom 19.0.0
+- **TypeScript**
+- **TailwindCSS** 3.4.17 (shadcn/ui conventions, though shadcn's CLI/
+  component generator itself was not run — conventions only)
+- `clsx` + `tailwind-merge` for conditional class composition
+- ESLint 9.18.0 + `eslint-config-next`
 
 ### Backend
-- FastAPI app factory in `backend/app/main.py` (`create_app()`), module-level
-  `app = create_app()` for ASGI servers / Vercel to import.
-- Modular-monolith layout: `api/` (routers, deps, schemas) → `services/`
-  (use-case orchestration) → `repositories/` (data access) → `models/` (ORM).
-- `ml/` package holds swappable ML abstractions: `parser/`, `embedder/`,
-  `generation/` (LLM). `registry/`, `rag/`, `eval/`, `features/`, `explain/`
-  exist as empty placeholder packages (deliberately never implemented — see
-  §13 design decisions, item on "deliberately skipped infra").
-- **No background workers.** The `app/workers/` directory and
-  `app/core/queue.py` (arq-based) were deleted in the pivot. Resume
-  upload→parse→embed now happens entirely inside the HTTP request handler.
+- **FastAPI** (Python 3.12)
+- **Uvicorn** (`[standard]` extras) — local dev ASGI server
+- **Pydantic v2** (`pydantic[email]`) + **pydantic-settings** for typed env config
+- **structlog** — structured JSON logging
+- **prometheus-client** — `/metrics` endpoint
+- **slowapi** — rate limiting (in-process memory storage, no Redis)
+- **argon2-cffi** — Argon2id password hashing
+- **pyjwt** — JWT encode/decode
+- **python-multipart** — multipart/form-data (file upload) parsing
 
 ### Database
-- Supabase-hosted PostgreSQL with the `pgvector` extension.
-- Schema is managed **entirely through Alembic migrations** (4 migrations,
-  see §5). No hand-written SQL files are kept as the source of truth.
-- Connection via `DATABASE_URL` (asyncpg driver), lazily-created async
-  engine/sessionmaker (`app/db/session.py`). Docstring recommends Supabase's
-  **Transaction pooler** (port 6543) for serverless deployment.
+- **Supabase-hosted PostgreSQL** with the **pgvector** extension
+- **SQLAlchemy 2.0** (async, `sqlalchemy[asyncio]`)
+- **asyncpg** — async Postgres driver
+- **Alembic** — migrations (4 revisions, source of truth for schema; no
+  hand-maintained SQL files)
+- **pgvector** (Python package) — `pgvector.sqlalchemy.Vector` SQLAlchemy
+  type + comparator, used natively (not a Python-side approximation) on the
+  Postgres dialect
 
 ### Storage
-- Supabase Storage, bucket name configurable via `SUPABASE_STORAGE_BUCKET`
-  (default `resumes`), private (not public).
-- `backend/app/core/storage.py` wraps the official async `supabase-py`
-  client (`AsyncClient` via `acreate_client`). Uses the **service role key**
-  (bypasses RLS — trusted server-side code, never exposed to the browser).
-- Interface: `put_bytes(key, data, content_type)`, `get_bytes(key) -> bytes`
-  (raises `StorageObjectNotFoundError` if missing), `ensure_bucket()` (dev
-  convenience, creates the bucket if absent), `get_client()` (lazy singleton).
-- **This replaced MinIO entirely** — the interface signature was preserved
-  so callers (`ResumeService`) didn't need to change.
+- **Supabase Storage**, accessed via the official **`supabase-py`** async
+  client (`AsyncClient` via `acreate_client`)
 
-### Embedding model
-- `sentence-transformers`, default model `all-MiniLM-L6-v2` (384 dimensions,
-  L2-normalized, no query/passage prompt prefix needed).
-- `app/ml/embedder/sentence_transformer.py`: lazy model loading + caching
-  (`_model_cache` dict keyed by model name), `sentence-transformers` import
-  itself deferred into the loader function (so importing the module never
-  forces the heavy torch dependency onto a process that only uses the Fake
-  embedder). Encoding offloaded via `asyncio.to_thread`.
-- `app/ml/embedder/fake.py`: `FakeEmbedder` — deterministic, offline, uses
-  the classic **hashing-trick bag-of-words** technique (not pure per-string
-  hashing) so that cosine similarity actually tracks vocabulary overlap —
-  used by all tests, never downloads a real model.
-- `app/ml/embedder/__init__.py`: `get_embedder()` lazy singleton, selects
-  implementation via `EMBEDDING_PROVIDER` setting (`sentence-transformers`
-  default, or `fake`). `reset_embedder()` for test isolation.
-- Dimension is a **fixed config value** (`EMBEDDING_DIMENSION=384`), not
-  auto-detected from the model — must be kept in sync if the model changes.
+### Embeddings
+- **sentence-transformers**, default model **`all-MiniLM-L6-v2`** (384
+  dimensions, L2-normalized)
+- A deterministic offline **`FakeEmbedder`** (hashing-trick bag-of-words)
+  used exclusively by the test suite
 
-### LLM provider
-- Provider-agnostic **Generation Engine** abstraction
-  (`app/ml/generation/`): `GenerationProvider` Protocol, `GenerationRequest`/
-  `GenerationResult`/`Message` dataclasses, `GenerationEngine` facade,
-  `build_engine()` / `get_generation_engine()` (lazy singleton).
-- Two providers registered: `mock` (default, zero-config, deterministic
-  echo — `app/ml/generation/providers/mock.py`) and `claude` (real LLM via
-  `anthropic` SDK's `AsyncAnthropic` — `app/ml/generation/providers/claude.py`,
-  requires `ANTHROPIC_API_KEY`).
-- Claude provider extracts system messages into Anthropic's top-level
-  `system` param; includes a rough per-model $/token cost estimator for
-  observability (best-effort, not billing-grade).
-- Selected via `GENERATION_PROVIDER` setting.
+### LLM
+- **Anthropic Claude** via the **`anthropic`** SDK (`AsyncAnthropic`),
+  behind a provider-agnostic **Generation Engine** abstraction
+- **Mock** provider (deterministic echo) as the zero-config default
 
-### Vector database
-- pgvector, used **natively** on Postgres (not a Python-side approximation).
-- `app/db/types.py`: `EmbeddingVector` — a `TypeDecorator` that resolves to
-  `pgvector.sqlalchemy.Vector(dim)` on the `postgresql` dialect, and plain
-  `JSON` (list[float]) on any other dialect (SQLite, used only by
-  `Base.metadata.create_all` in hermetic tests). **Alembic migrations only
-  ever target real Postgres** — they use `pgvector.sqlalchemy.Vector`
-  directly with no dialect branching.
-- HNSW indexes created via `postgresql_using="hnsw"`,
-  `postgresql_ops={"embedding": "vector_cosine_ops"}` in the migration.
-- Similarity search (`app/repositories/resume_embedding.py`,
-  `search_similar()`) is **dialect-aware**: on Postgres it issues a native
-  `ORDER BY embedding <=> :query LIMIT k` query via
-  `Column.op("<=>", return_type=Float)(query_vector)` (the explicit
-  `return_type=Float` is REQUIRED — see §14 known issues / bugs fixed); on
-  any other dialect it falls back to a Python brute-force cosine ranking
-  (`app/ml/embedder/base.py::cosine_similarity`).
+### Parsing / OCR
+- **PyMuPDF** (`fitz`) — PDF text extraction + page rasterization
+- **python-docx** — DOCX text extraction
+- **pytesseract** — OCR, wraps the **system `tesseract-ocr` binary** (a
+  real external dependency — see "Deployment"/"Known Issues", this is the
+  single biggest deployment risk in the project)
+- **Pillow** — image handling for OCR
 
-### OCR
-- `pytesseract` wraps the system `tesseract-ocr` binary (must be installed
-  separately on the host / build environment — this is a real external
-  dependency, not pure-Python).
-- `app/ml/parser/extract.py`: PDF extraction via PyMuPDF (`fitz`); per-page,
-  if the text layer is sparse (< `OCR_MIN_CHARS_PER_PAGE`, default 20 chars),
-  the page is rendered to an image (`page.get_pixmap(dpi=200)`) and OCR'd.
-  Standalone images (`.png`/`.jpg`/`.jpeg`) are OCR'd directly. DOCX via
-  `python-docx`. TXT via UTF-8 decode.
+### ORM
+- **SQLAlchemy 2.0**, fully async, declarative models under `app/models/`
 
-### Authentication
-- JWT access tokens (short-lived, `ACCESS_TOKEN_TTL_MINUTES=15` default),
-  held in-memory client-side (never localStorage).
-- Rotating refresh tokens: opaque random value, only a SHA-256 hash
-  persisted server-side, delivered via `httpOnly`, `SameSite=strict`
-  cookie scoped to `/api/v1/auth`. Rotation + **reuse detection**: replaying
-  an already-revoked refresh token revokes the entire token "family"
-  (forces re-login) — implemented in `app/services/auth_service.py`.
-- Argon2id password hashing (`argon2-cffi`).
-- RBAC: `roles` ↔ `permissions` many-to-many, users ↔ roles many-to-many.
-  10 permission codes, 2 seeded system roles (`admin` = all permissions,
-  `recruiter` = subset). See §5 for exact list.
-- `require_permissions(*codes)` dependency factory in `app/api/deps.py`
-  guards endpoints; `get_current_user` decodes the JWT and loads the user
-  (with eager-loaded roles→permissions to avoid async lazy-load issues).
-- CSRF posture documented in `docs/adr/0002-authentication-and-csrf-strategy.md`
-  (SameSite=strict cookie + access token never ambient = CSRF-resistant by
-  construction; double-submit token deferred as unnecessary under current design).
+### Deployment (current plan — see "Deployment" section for full rationale)
+- **Frontend:** Vercel (Next.js, zero-config)
+- **Backend:** Vercel Python serverless runtime (`@vercel/python`) —
+  **a user-accepted risk, not a confidently-recommended choice** (see below)
+- **Database + Storage:** Supabase (external managed service)
+- No Docker, no Redis, no message queue, no background workers anywhere
 
-### Background jobs
-- **None.** Deliberately removed in the pivot. Resume upload, text
-  extraction, OCR, structured extraction, embedding generation, and
-  candidate/skill persistence all happen **synchronously in the single
-  `POST /api/v1/resumes` request** (`ResumeService.upload_and_process()`).
-  Job description embedding likewise happens synchronously and inline in
-  `POST /api/v1/jobs` (`JobService.create()`).
-
-### Deployment architecture
-- **Two separate Vercel projects** from the same GitHub repo:
-  - Backend: Root Directory = `backend/`. Vercel's Python runtime, detected
-    via `backend/vercel.json` (routes all paths to `backend/api/index.py`,
-    which does `from app.main import app`) + `backend/requirements.txt`
-    (mirrors `pyproject.toml` dependencies, must be kept in sync manually).
-  - Frontend: Root Directory = `frontend/`. Zero-config Next.js detection.
-- Database + Storage: Supabase project (external managed service, not
-  deployed by Vercel).
-- **No live deployment has been performed or tested** in this session — no
-  real Supabase project or Vercel project was available in this environment.
-  All verification was done against a local Docker Postgres container
-  standing in for Supabase's Postgres (same wire protocol, pgvector
-  available identically) — see §12 Tests and §14 Known Issues.
-- **Known deployability risk (documented in README, not resolved):**
-  `sentence-transformers` + `torch` is a large dependency that may exceed
-  Vercel's per-function size limit. Documented mitigation: swap the
-  `Embedder` implementation (interface already supports this) for a hosted
-  embeddings API if this becomes a blocker.
+### Testing
+- **pytest** + **pytest-asyncio** (`asyncio_mode = "auto"`)
+- **httpx** — FastAPI `TestClient`/async client
+- **aiosqlite** — in-memory async SQLite for hermetic tests
+- **ruff** — linting + formatting (`ruff check .` / `ruff format --check .`)
+- **mypy** (`strict = true`) — static type checking
 
 ---
 
-## 3. Completed Milestones
+# Current Architecture
 
-### M0 — Foundations (walking skeleton)
-**Implemented:** Repo scaffolding, Docker Compose (Postgres+pgvector, Redis,
-MinIO — later all removed in the pivot), FastAPI app factory, Next.js shell,
-CI (ruff/mypy/pytest for backend, lint/typecheck/build for frontend),
-structured logging (`structlog`), Trace-ID middleware, Generation Engine
-abstraction with only the Mock provider, `/health` endpoint, developer docs.
+```mermaid
+flowchart TB
+    subgraph Browser
+        U[User]
+    end
 
-**Design decisions:** Modular monolith (not microservices) — module
-boundaries enforced by folder structure so services could theoretically be
-extracted later without a rewrite. Response envelope pattern established
-later in M1. Provider-agnostic Generation Engine built from the start (not
-retrofitted) so LLM vendor swaps are config-only.
+    subgraph Vercel_FE["Vercel — Frontend Project"]
+        FE["Next.js App Router\n(landing / login / dashboard only)"]
+    end
 
-**Files:** `backend/app/main.py`, `backend/app/core/{config,logging}.py`,
-`backend/app/observability/trace.py`, `backend/app/ml/generation/`
-(base.py, engine.py, providers/mock.py), `backend/app/api/health.py`,
-`frontend/src/app/{layout,page}.tsx`, `.github/workflows/*.yml`.
+    subgraph Vercel_BE["Vercel — Backend Project (Python runtime)"]
+        API["FastAPI ASGI app\n(single serverless function,\nrouted via backend/api/index.py)"]
+    end
 
-**Commit:** `98bc212` (bootstrap), `708f985` (production-readiness hardening
-review: multi-stage non-root Dockerfiles, CI least-privilege permissions +
-concurrency, `.gitattributes` for line-ending normalization — this Docker
-hardening work is now moot since Docker was removed in the pivot, but the
-CI hardening (permissions/concurrency) remains valid and unaffected).
+    subgraph Supabase["Supabase (external managed service)"]
+        PG[("Postgres + pgvector\nHNSW indexes")]
+        ST[("Supabase Storage\n'resumes' bucket, private")]
+    end
 
-### M1 — Identity & Authentication
-**Implemented:** Full identity domain — `organizations`, `users`,
-`profiles`, `preferences`, `roles`, `permissions`, `refresh_tokens`,
-`audit_logs`. Register/login/refresh/logout flows. Argon2id hashing, JWT
-access + rotating refresh cookie with reuse detection, RBAC seeded via
-migration, rate limiting (slowapi, in-process memory storage), CORS,
-security-headers middleware, deep readiness check (DB + — at the time —
-Redis; Redis check later removed in the pivot), API response envelope
-(`{data, meta: {trace_id}}`), protected Next.js dashboard shell, client
-auth context with silent session restore, `current_user`/
-`require_permissions` dependencies, organization-scoped repository base
-class (`OrgScopedRepository`).
+    U -->|HTTPS| FE
+    FE -->|"fetch(), credentials: include\nJSON over HTTPS"| API
+    API -->|asyncpg, transaction pooler\nport 6543| PG
+    API -->|supabase-py async client\nservice role key| ST
+```
 
-**Design decisions:** Access token in-memory (XSS-resistant) + refresh in
-httpOnly SameSite=strict cookie scoped to `/api/v1/auth` (CSRF-resistant by
-construction — ADR 0002). Refresh token rotation with family-based reuse
-detection (theft response: revoke entire family, force re-login). Response
-envelope for all success payloads; errors stay RFC 9457 `problem+json`.
-Every new org's first user is auto-assigned the `admin` role (registration
-always creates a new org — no "join existing org" flow exists).
+### Resume ingestion / parsing flow
 
-**Files:** `backend/app/models/{organization,user,profile,rbac,refresh_token,audit_log}.py`,
-`backend/app/core/security.py`, `backend/app/services/auth_service.py`,
-`backend/app/repositories/{user,role,refresh_token,audit_log,organization}.py`,
-`backend/app/api/v1/routers/auth.py`, `backend/app/api/v1/schemas/{auth,envelope}.py`,
-`backend/app/api/deps.py`, `backend/alembic/versions/304ea7613462_identity_and_auth.py`,
-`frontend/src/lib/auth/context.tsx`, `frontend/src/app/(auth)/login/page.tsx`,
-`frontend/src/app/(dashboard)/{layout,dashboard/page}.tsx`,
-`docs/adr/0002-authentication-and-csrf-strategy.md`.
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant API as FastAPI (resumes router)
+    participant Svc as ResumeService
+    participant Store as Supabase Storage
+    participant DB as Postgres
+    participant Parse as ml/parser
+    participant Emb as ml/embedder
 
-**Commit:** `021eee4`.
+    C->>API: POST /api/v1/resumes (multipart file)
+    API->>Svc: upload_and_process(file, org, user)
+    Svc->>Svc: validate extension + size
+    Svc->>Svc: SHA-256 hash bytes
+    Svc->>DB: check for existing resume with same hash
+    alt already parsed (idempotent re-upload)
+        Svc-->>API: return existing resume unchanged
+    else new or previously failed
+        Svc->>Store: put_bytes(key, raw bytes)
+        Svc->>DB: create/update resumes row, status=parsing
+        Svc->>DB: COMMIT (checkpoint — survives a later rollback)
+        Svc->>Parse: extract_text() [PyMuPDF / OCR / docx / txt]
+        Parse-->>Svc: raw_text
+        Svc->>Parse: extract_structured(raw_text) [regex + SkillDictionary]
+        Parse-->>Svc: structured fields + matched skills + confidence
+        Svc->>DB: create/update candidates + candidate_skills, FLUSH
+        Svc->>Emb: embed(["full","summary","skills"] chunks)
+        Emb-->>Svc: 384-dim vectors (SentenceTransformer, offloaded via asyncio.to_thread)
+        Svc->>DB: replace resume_embeddings rows for this candidate
+        Svc->>DB: resume.status=parsed, COMMIT
+    end
+    Svc-->>API: ResumeResponse
+    API-->>C: 200 {resume, candidate_id}
+    Note over Svc,DB: On any exception in the parse phase,\nrollback only the parse-phase writes,\nresume.status=failed + error_message, COMMIT.\n(The "parsing" checkpoint commit prevents\nthe failure's rollback from also undoing\nthe resume row's own insert — a real bug\nfixed during the pivot.)
+```
 
-### M2 — Resume Ingestion & Parsing
-**Implemented (originally async, later made synchronous in the pivot):**
-`Resume`, `Candidate`, `Skill`, `CandidateSkill` models. Object storage
-abstraction (originally MinIO, replaced by Supabase Storage in the pivot —
-interface unchanged). PDF/DOCX/TXT/image text extraction with OCR fallback.
-Heuristic structured extraction (regex for email/phone/years-of-experience,
-first-non-empty-line name guess) + dictionary-based skill matching
-(`SkillDictionary` — longest-match-first, word-boundary regex, evidence
-snippets). 48-entry skills dictionary seeded via migration. Upload/status
-API. File-hash-based upload deduplication (idempotency).
+### Semantic search & AI matching flow
 
-**Design decisions:** LLM-based extraction (architecture's "primary"
-strategy) was **deliberately deferred** — using the Mock provider for real
-candidate data would write placeholder text into records, so only the
-"secondary" rule/dictionary strategy was implemented. This decision stands
-unchanged through M3/M4/pivot. `SkillDictionary.match()` is reused verbatim
-for job descriptions in M4 (no separate JD parsing pipeline).
+```mermaid
+flowchart LR
+    JobCreate["POST /api/v1/jobs\n{title, raw_text}"] --> EmbedJob["embed raw_text\n(single 'full' chunk)"]
+    EmbedJob --> JobDB[("jobs + job_embeddings")]
 
-**Files:** `backend/app/models/{resume,candidate,candidate_skill,skill}.py`,
-`backend/app/core/storage.py` (originally MinIO, rewritten in pivot),
-`backend/app/ml/parser/{base,extract,structured}.py`,
-`backend/app/services/resume_service.py` (originally split between service +
-`app/workers/tasks/resume.py`, merged in the pivot — see below),
-`backend/app/repositories/{resume,candidate,skill}.py`,
-`backend/app/api/v1/routers/{resumes,candidates}.py`,
-`backend/app/api/v1/schemas/resume.py`,
-`backend/alembic/versions/d59c71842e29_resumes_candidates_skills.py`.
+    Search["POST /api/v1/search\n{job_id, limit}"] --> LookupVec["load job's 'full' vector"]
+    LookupVec --> PGQ{"dialect?"}
+    PGQ -->|Postgres| Native["native pgvector query:\nORDER BY embedding <=> :vector\nLIMIT :limit\n(HNSW-backed, return_type=Float)"]
+    PGQ -->|SQLite tests only| Fallback["Python brute-force\ncosine_similarity() ranking"]
+    Native --> Ranked["ranked candidate_id + score list\n(org-scoped)"]
+    Fallback --> Ranked
 
-**Bug found and fixed (during this milestone, still relevant):** the
-storage key was built from `resume.id` before the ORM object was flushed
-(`mapped_column(default=uuid.uuid4)` only resolves at flush time) — fixed
-by explicitly generating `id=uuid.uuid4()` when constructing `Resume(...)`.
-
-**Commit:** `524532d`.
-
-### M3 — Semantic Search
-**Implemented:** `Embedder` abstraction (`SentenceTransformerEmbedder` +
-`FakeEmbedder`). Dual-dialect `EmbeddingVector` column type. `Job`,
-`JobEmbedding`, `ResumeEmbedding` models + migration with native pgvector
-columns and HNSW indexes. Resume worker task (at the time, still
-arq-based) extended to embed full/summary/skills chunks per candidate.
-`JobService` (create + embed synchronously — this one was always
-synchronous, even before the pivot, since embedding one short JD text is
-cheap). `SearchService` + dialect-aware `search_similar()` repository
-method. `POST /jobs`, `GET /jobs/{id}`, `POST /search` endpoints.
-
-**Design decisions:** Default embedding model `all-MiniLM-L6-v2` (384-dim,
-fast, no prompt prefix) rather than the architecture doc's originally
-recommended `bge-base-en-v1.5` — chosen for CI/test speed and simplicity,
-consistent with the architecture doc's own fallback guidance ("MiniLM...
-for local tests"). **No Model Registry table was built** — models are
-versioned via a plain `model_version` string column on each embedding row,
-a deliberate scope cut given the "prioritize ML over infra" instruction.
-Chunking is multi-granularity but limited to what the M2 heuristic
-extraction actually produces: `full`, `summary`, `skills` (no separate
-`experience` chunk, since no structured work-history array exists).
-
-**Files:** `backend/app/ml/embedder/{__init__,base,fake,sentence_transformer}.py`,
-`backend/app/db/types.py`, `backend/app/models/{job,job_embedding,resume_embedding}.py`,
-`backend/app/repositories/{job,resume_embedding}.py`,
-`backend/app/services/{job_service,search_service}.py`,
-`backend/app/api/v1/routers/{jobs,search}.py`,
-`backend/app/api/v1/schemas/{job,search}.py`,
-`backend/alembic/versions/7a3f9c21b6de_semantic_search_embeddings.py`.
-
-**Commit:** part of `06d61ae` (M3/M4 combined commit).
-
-### M4 — AI Resume Matching
-**Implemented:** `MatchResult` model + migration (simplified — one table,
-no `match_runs` batch-tracking wrapper). `MatchService`: transparent
-weighted score = `0.5×semantic + 0.3×skill_overlap + 0.2×experience_alignment`
-(weights configurable via settings). Skill overlap reuses `SkillDictionary`
-against the job's `raw_text`. Experience alignment reuses
-`guess_years_experience()` (made public/exported from the M2 parser module)
-against the job's `raw_text`, compared to `candidate.years_experience`.
-Claude generation provider (real LLM) added behind the existing Generation
-Engine — `GENERATION_PROVIDER=claude` + `ANTHROPIC_API_KEY` activates it;
-`mock` remains the zero-config default. `POST /match` endpoint, grounding
-the LLM prompt in already-computed facts only (score, matched/missing
-skills, years) — the LLM never invents facts, only narrates them.
-
-**Design decisions:** `MatchResult` deliberately trimmed from the original
-architecture's two-table `match_runs`/`match_results` design to one table
-(direct candidate-vs-job match, no batch-run tracking) — a documented scope
-simplification. Upsert semantics: re-matching the same job+candidate pair
-updates the existing row (unique constraint on `(job_id, candidate_id)`).
-LLM explanation failures are caught and produce a deterministic fallback
-string rather than failing the whole match request.
-
-**Bug found and fixed (during this milestone):** the pgvector
-cosine-distance query (`Column.op("<=>")`) needed an explicit
-`return_type=Float` — without it, SQLAlchemy inferred the result column's
-type from the left operand (the vector column itself) and tried to decode
-a scalar distance float as if it were a vector string, raising
-`TypeError: 'float' object is not subscriptable`. Only surfaced when
-tested against real Postgres (SQLite tests never exercised this code path).
-
-**Files:** `backend/app/models/match_result.py`,
-`backend/app/repositories/match_result.py`,
-`backend/app/services/match_service.py`,
-`backend/app/ml/generation/providers/claude.py`,
-`backend/app/api/v1/routers/match.py`, `backend/app/api/v1/schemas/match.py`,
-`backend/alembic/versions/9d4e2a7f1c83_match_results.py`.
-
-**Commit:** part of `06d61ae` (M3/M4 combined commit).
-
-### "The Pivot" — Infrastructure Simplification (⚠️ UNCOMMITTED)
-**Implemented:** Complete removal of Docker Compose, Redis, ARQ workers,
-MinIO, and the job queue abstraction. Supabase Storage replaces MinIO
-(same `put_bytes`/`get_bytes`/`StorageObjectNotFoundError` interface, new
-implementation using the official async `supabase-py` client). The
-`parse_resume` arq task's logic was **merged into
-`ResumeService.upload_and_process()`** — upload, storage write, text
-extraction, OCR, structured extraction, embedding, and persistence all
-happen synchronously in one request/session, with no separate worker
-process. `POST /api/v1/resumes` now returns `200` (was `202 Accepted`).
-Config, health checks (`/ready` no longer pings anything but the database),
-and rate limiting simplified accordingly. Vercel deployment config added
-(`backend/vercel.json`, `backend/api/index.py`, `backend/requirements.txt`,
-`backend/.vercelignore`). Frontend's Docker-era `output: "standalone"`
-Next.js config setting removed (irrelevant/counterproductive on Vercel).
-README.md completely rewritten for the new architecture, including a full
-deployment walkthrough. `docs/ARCHITECTURE.md` given a prominent
-"superseded" banner at the top pointing to the README, rest of the
-700+-line document left as historical record (not rewritten).
-
-**Design decisions:** Synchronous flow accepted as the right trade for a
-portfolio demo (no infra to provision/manage/pay for). Two separate Vercel
-projects (not a monorepo rewrite/build-config trick) — simplest, most
-standard pattern for a Next.js + separate API repo on Vercel.
-`requirements.txt` introduced alongside `pyproject.toml` specifically
-because Vercel's Python builder expects it — documented as needing manual
-sync, a deliberate small duplication accepted for deployability.
-
-**Bug found and fixed (during this pivot, critical):** when merging the
-worker logic into the synchronous service, the resume row was only
-`flush()`ed (not `commit()`ed) before the parse phase began. If parsing
-then failed and called `session.rollback()`, the rollback would undo the
-**resume row's own INSERT** (since it was never durably committed), leaving
-the ORM's identity map out of sync with the database — the subsequent
-`_mark_failed()` UPDATE would silently affect zero rows, losing the
-failure record entirely. **Fixed** by committing the "parsing" checkpoint
-(`resume.status = STATUS_PARSING; await session.commit()`) *before*
-attempting the parse/embed logic, exactly mirroring what the original
-worker task did in its own separate transaction.
-
-**Second bug found and fixed (in the RBAC/skills seed migrations, only
-surfaces against real Postgres):** the `sa.table()`/`sa.column()` helper
-definitions used for `op.bulk_insert()` in the M1 and M2 migrations declared
-`created_at`/`updated_at` as bare `sa.DateTime` (no `timezone=True`), while
-the actual `op.create_table()` DDL correctly used
-`sa.DateTime(timezone=True)`. This mismatch caused asyncpg to reject the
-tz-aware Python `datetime` values being bound as `TIMESTAMP WITHOUT TIME
-ZONE` parameters (`asyncpg.exceptions.DataError: can't subtract
-offset-naive and offset-aware datetimes`) — only on real Postgres, since
-SQLite doesn't distinguish tz-aware/naive at all. **Fixed** by changing both
-migrations' seed-helper `sa.column("created_at"/"updated_at", sa.DateTime)`
-to `sa.DateTime(timezone=True)`.
-
-**Files:** see §18 (Modified Files) for the complete list — this section is
-summarized there in full because it's the most recent and highest-priority
-work to review.
-
-**Commit:** **NONE YET — this is the #1 pending task.**
+    Match["POST /api/v1/match\n{job_id, candidate_id}"] --> Facts["compute:\nsemantic_score (cosine)\nskill_score (SkillDictionary overlap)\nexperience_score (years comparison)"]
+    Facts --> Overall["overall = 0.5*semantic + 0.3*skill + 0.2*experience"]
+    Overall --> LLM["GenerationEngine.generate()\nprompt grounded ONLY in the\nfacts above — LLM narrates,\nnever invents"]
+    LLM --> Upsert[("match_results\nupsert on (job_id, candidate_id)")]
+```
 
 ---
 
-## 4. Current Features
+# Database
 
-Exhaustive list of what works today (verified via automated tests and/or
-live Postgres E2E scripts in this session):
-
-1. User registration (creates a new organization + first admin user)
-2. Login (email + password, Argon2id verification)
-3. JWT access token issuance (15 min default TTL)
-4. Refresh token rotation with reuse/theft detection (family revocation)
-5. Logout (revokes the refresh token family)
-6. `GET /auth/me` — current user info (roles, permissions)
-7. RBAC permission enforcement on every protected endpoint
-8. Rate limiting on auth endpoints (in-process memory, `10/minute` default)
-9. Security response headers (X-Content-Type-Options, X-Frame-Options, etc.)
-10. CORS configured via `CORS_ORIGINS`
-11. Liveness probe (`/health`)
-12. Readiness probe (`/ready`) — checks database connectivity
-13. Prometheus metrics endpoint (`/metrics`)
-14. Trace-ID propagation (inbound header honored, stamped on every log line
-    and response)
-15. Resume upload (PDF, DOCX, TXT, PNG, JPG, JPEG) — **synchronous**
-16. File-type validation (rejects unsupported extensions, 415)
-17. File-size validation (rejects >10MB by default, 413)
-18. File-hash-based upload deduplication (idempotent re-upload)
-19. PDF text extraction (PyMuPDF), sparse-text-layer OCR fallback (pytesseract)
-20. DOCX text extraction (python-docx)
-21. TXT decoding
-22. Direct image OCR (PNG/JPG/JPEG)
-23. Heuristic structured extraction: full name guess, email regex, phone
-    regex, years-of-experience regex, first-3-lines summary
-24. Dictionary-based skill matching with evidence snippets (48 seeded skills)
-25. Parse-confidence scoring (heuristic, penalizes OCR usage, rewards
-    email/name/skill-count signals)
-26. Candidate record creation/update from parsed resume
-27. Resume status tracking (`uploaded`/`parsing`/`parsed`/`failed`) with
-    error messages on failure
-28. Candidate retrieval by ID (org-scoped)
-29. Resume status retrieval by ID (org-scoped)
-30. Multi-granularity resume embedding (full/summary/skills chunks) via
-    Sentence-Transformers, generated synchronously on upload
-31. Job description creation with immediate embedding
-32. Job retrieval by ID (org-scoped)
-33. Semantic search: rank all candidates in an org by cosine similarity to
-    a job description, using native pgvector `<=>` operator + HNSW index
-    (falls back to Python brute-force cosine on non-Postgres dialects, i.e.
-    tests only)
-34. Search results scoped to the caller's organization (no cross-tenant leakage)
-35. AI resume matching: computes overall/semantic/skill/experience scores
-36. Skill overlap computation (matched + missing skills lists)
-37. Experience alignment scoring (candidate years vs. job's required years,
-    extracted via regex from job text)
-38. LLM-generated match explanation, grounded in the computed facts (Mock
-    provider by default; real Claude if configured)
-39. Match result upsert (re-matching the same pair updates, doesn't duplicate)
-40. Audit logging of security-relevant events (register, login success/fail,
-    logout, token refresh, token reuse detection, resume parse
-    success/failure)
-41. Frontend: landing page showing live backend health
-42. Frontend: login form
-43. Frontend: protected dashboard shell showing the logged-in user's roles/permissions
-44. Frontend: silent session restore on page reload via the refresh cookie
-
-**NOT implemented in the frontend:** any UI for uploading resumes, creating
-jobs, running searches, or viewing match results. These are fully
-functional via the API only.
-
----
-
-## 5. Database Schema
-
-All tables use a UUID primary key (`id`, `uuid.uuid4` default) unless noted.
-Most have `created_at`/`updated_at` (`TimestampMixin`); embedding tables and
-`candidate_skills` have only `created_at` (or none, for the association
-tables).
+All tables use a UUID primary key (`id`, `uuid.uuid4` Python-side default)
+unless noted. Most have `created_at`/`updated_at` (`TimestampMixin`);
+embedding tables and `candidate_skills` have only `created_at` (or none,
+for the pure association tables).
 
 | Table | Key columns | Relationships |
 |---|---|---|
@@ -558,69 +642,94 @@ tables).
 | `resume_embeddings` | candidate_id (FK, indexed), chunk_type, content, embedding (vector(384) / JSON), model_version | N→1 candidates |
 | `match_results` | org_id (FK, indexed), job_id (FK, indexed), candidate_id (FK, indexed), overall_score, semantic_score, skill_score, experience_score, matched_skills (JSON), missing_skills (JSON), candidate_years, required_years, explanation, explanation_model, explanation_metadata (JSON); UNIQUE(job_id, candidate_id) | N→1 jobs, N→1 candidates |
 
-**Migrations (apply in this order, `alembic upgrade head` runs all):**
+**18 tables total.**
 
-1. `304ea7613462_identity_and_auth.py` — creates organizations, permissions,
-   roles, role_permissions, users, audit_logs, preferences, profiles,
-   refresh_tokens, user_roles. Seeds **10 permissions**
+## Vector columns
+
+- `job_embeddings.embedding` and `resume_embeddings.embedding` are
+  `vector(384)` on Postgres (native `pgvector.sqlalchemy.Vector` type via the
+  dialect-aware `EmbeddingVector` `TypeDecorator` in `app/db/types.py`), or
+  plain `JSON` (list[float]) on any other SQLAlchemy dialect (SQLite only,
+  used exclusively by hermetic tests via `Base.metadata.create_all` — the
+  Alembic migrations never target SQLite).
+- HNSW indexes on both embedding columns:
+  `postgresql_using="hnsw"`, `postgresql_ops={"embedding": "vector_cosine_ops"}`.
+- Similarity search issues a native `ORDER BY embedding <=> :query LIMIT k`
+  query via `Column.op("<=>", return_type=Float)(query_vector)` — the
+  explicit `return_type=Float` is REQUIRED (see "Known Issues" — a real bug
+  was found and fixed here).
+
+## Migrations (apply in this exact order — `alembic upgrade head` runs all)
+
+1. **`304ea7613462_identity_and_auth.py`** — creates organizations,
+   permissions, roles, role_permissions, users, audit_logs, preferences,
+   profiles, refresh_tokens, user_roles. Seeds **10 permissions**
    (`candidates:read`, `candidates:write`, `jobs:read`, `jobs:write`,
    `reports:read`, `reports:generate`, `search:execute`, `users:read`,
    `users:manage`, `org:manage`) and **2 roles** (`admin` = all 10,
    `recruiter` = all except `users:manage`/`org:manage`).
-2. `d59c71842e29_resumes_candidates_skills.py` — creates skills, resumes,
-   candidates, candidate_skills. Seeds **48 skills** across categories
-   (language, framework, ml, database, devops, tools, architecture,
-   methodology, soft-skill).
-3. `7a3f9c21b6de_semantic_search_embeddings.py` — creates jobs,
+2. **`d59c71842e29_resumes_candidates_skills.py`** — creates skills,
+   resumes, candidates, candidate_skills. Seeds **48 skills** across
+   categories (language, framework, ml, database, devops, tools,
+   architecture, methodology, soft-skill).
+3. **`7a3f9c21b6de_semantic_search_embeddings.py`** — creates jobs,
    job_embeddings, resume_embeddings with **native pgvector `vector(384)`
-   columns** and **HNSW indexes** (`vector_cosine_ops`). Defensively runs
-   `CREATE EXTENSION IF NOT EXISTS vector`. **This migration is
-   Postgres-only** — it imports `pgvector.sqlalchemy.Vector` directly and
-   will fail if ever run against SQLite (this is fine; migrations never
-   target SQLite in this project — tests use `Base.metadata.create_all`
-   instead, which goes through the dialect-aware `EmbeddingVector` type).
-4. `9d4e2a7f1c83_match_results.py` — creates match_results.
+   columns** and **HNSW indexes**. Defensively runs `CREATE EXTENSION IF NOT
+   EXISTS vector`. **This migration is Postgres-only** — it imports
+   `pgvector.sqlalchemy.Vector` directly and will fail against SQLite (by
+   design; migrations never target SQLite).
+4. **`9d4e2a7f1c83_match_results.py`** — creates match_results.
 
-All 4 migrations have been verified to `upgrade`/`downgrade` cleanly
-against a real Postgres+pgvector instance in this session (round-trip
-tested multiple times).
+All 4 migrations have been verified to `upgrade`/`downgrade` cleanly against
+a real Postgres+pgvector instance (a local Docker container standing in for
+Supabase). **Never yet applied against a real Supabase project.**
+
+Two bugs were found and fixed in these migrations (see "Important
+Decisions"/"Known Issues" for full detail): a timezone-naive
+`sa.column()`/`sa.table()` bulk-insert helper mismatch in migrations 1 and 2
+(fixed, already committed), and — separately, in application code, not a
+migration — the pgvector `return_type=Float` fix.
 
 ---
 
-## 6. API
+# API
 
 Base path for all versioned endpoints: `/api/v1`. Unversioned:
 `/health`, `/ready`, `/metrics`.
 
-All successful responses are wrapped in an envelope: `{"data": <payload>,
-"meta": {"trace_id": "..."}}`. Errors are RFC 9457 `problem+json`:
-`{"type", "title", "status", "detail", "code", "instance"}`.
+All successful responses are wrapped in an envelope:
+`{"data": <payload>, "meta": {"trace_id": "..."}}`. Errors are RFC 9457
+`problem+json`: `{"type", "title", "status", "detail", "code", "instance"}`.
 
 ### Auth (`/api/v1/auth`)
 
 | Method | Path | Request | Response | Purpose |
 |---|---|---|---|---|
-| POST | `/register` | `{email, password, full_name, organization_name}` | `201` `{user, token}` + sets refresh cookie | Create org + first admin user |
+| POST | `/register` | `{email, password, full_name, organization_name}` | `201` `{user, token}` + sets refresh cookie | Create a new org + its first admin user |
 | POST | `/login` | `{email, password}` | `200` `{user, token}` + sets refresh cookie | Authenticate |
 | POST | `/refresh` | (refresh cookie only) | `200` `{user, token}` + rotates cookie | Rotate access token |
-| POST | `/logout` | (refresh cookie only) | `200` `{detail}` + clears cookie | Revoke refresh family |
-| GET | `/me` | Bearer token | `200` `UserResponse` | Current user info |
+| POST | `/logout` | (refresh cookie only) | `200` `{detail}` + clears cookie | Revoke the refresh token family |
+| GET | `/me` | Bearer access token | `200` `UserResponse` | Current user info |
 
 `UserResponse`: `{id, email, org_id, full_name, roles[], permissions[]}`.
 `TokenResponse`: `{access_token, token_type: "bearer", expires_in}`.
+
+Registration always creates a brand-new organization — there is no "join an
+existing org" invite flow. The first user of a new org is auto-assigned the
+`admin` role.
 
 ### Resumes (`/api/v1/resumes`) — requires `candidates:write` (upload) / `candidates:read` (get)
 
 | Method | Path | Request | Response | Purpose |
 |---|---|---|---|---|
-| POST | `` | multipart `file` upload | **`200`** `ResumeResponse` (status is `parsed` or `failed` — synchronous) | Upload + parse + embed a resume |
+| POST | `` | multipart `file` upload | **`200`** `ResumeResponse` (status is `parsed` or `failed` — fully synchronous) | Upload + parse + embed a resume in one request |
 | GET | `/{resume_id}` | — | `200` `ResumeResponse`, or `404` | Check resume status |
 
 `ResumeResponse`: `{id, status, original_filename, mime_type, error_message,
 candidate_id (nullable), created_at, updated_at}`.
 
-**Note:** the status code changed from `202 Accepted` (old async design) to
-`200 OK` (new synchronous design) in the pivot.
+Note: the status code changed from `202 Accepted` (old async design, before
+the pivot) to `200 OK` (current synchronous design).
 
 ### Candidates (`/api/v1/candidates`) — requires `candidates:read`
 
@@ -645,10 +754,10 @@ years_experience, current_title, summary, parse_confidence, skills:
 
 | Method | Path | Request | Response | Purpose |
 |---|---|---|---|---|
-| POST | `` | `{job_id, limit? (default 10, max 100)}` | `200` `{job_id, results: [{candidate_id, full_name, current_title, email, score}]}` | Semantic search: rank org's candidates for a job |
+| POST | `` | `{job_id, limit? (default 10, max 100)}` | `200` `{job_id, results: [{candidate_id, full_name, current_title, email, score}]}` | Semantic search: rank org's candidates against a job |
 
 Returns `404` if the job doesn't exist or belongs to another org (org
-isolation enforced).
+isolation strictly enforced — no cross-tenant leakage).
 
 ### Match (`/api/v1/match`) — requires `reports:generate`
 
@@ -660,847 +769,1025 @@ isolation enforced).
 skill_score, experience_score, matched_skills[], missing_skills[],
 candidate_years, required_years, explanation, explanation_model}`.
 
+Re-matching the same job+candidate pair updates the existing row (unique
+constraint on `(job_id, candidate_id)`), it does not duplicate.
+
 ### Ops (unversioned)
 
 | Method | Path | Response | Purpose |
 |---|---|---|---|
-| GET | `/health` | `{status, service, version, environment, trace_id}` | Liveness |
-| GET | `/ready` | `{status, checks: {database}}`, `503` if unhealthy | Readiness (DB only, post-pivot) |
+| GET | `/health` | `{status, service, version, environment, trace_id}` | Liveness — no external checks |
+| GET | `/ready` | `{status, checks: {database}}`, `503` if unhealthy | Readiness — checks DB connectivity only |
 | GET | `/metrics` | Prometheus text format | Metrics scrape target |
+
+**Frontend note:** the frontend API client (`frontend/src/lib/api/client.ts`)
+currently implements only the auth endpoints + `getHealth()`. There is
+**no client-side code calling the resumes/candidates/jobs/search/match
+endpoints** — those are exercised only via direct HTTP (curl, tests). If
+asked to build frontend UI for these features, this file is where new
+client functions should be added, following the existing `request<T>()`
+wrapper pattern (envelope-unwrapping, 401-triggers-refresh-retry logic).
 
 ---
 
-## 7. Machine Learning Pipeline
+# Machine Learning Pipeline
 
-**End-to-end flow (all synchronous, single request):**
+### 1. Resume upload (`POST /api/v1/resumes`, multipart file)
+Validates file extension (`.pdf`/`.docx`/`.txt`/`.png`/`.jpg`/`.jpeg`) and
+size (≤`MAX_UPLOAD_SIZE_MB`, default 10MB). SHA-256-hashes the raw bytes;
+if a resume with the same hash already exists in this org with
+`status=parsed`, returns it unchanged (idempotent re-upload). A previously
+`failed` upload with the same hash is retried.
 
-```
-POST /api/v1/resumes (multipart file)
-  │
-  ▼
-1. Validate extension (.pdf/.docx/.txt/.png/.jpg/.jpeg) and size (≤10MB)
-  │
-  ▼
-2. SHA-256 hash the bytes; check for an existing resume with the same hash
-   in this org — if status=parsed, return it unchanged (idempotent).
-  │
-  ▼
-3. Upload raw bytes to Supabase Storage (key: resumes/{org_id}/{resume_id}{ext})
-  │
-  ▼
-4. Create/update the `resumes` row (status=parsing), COMMIT
-   (checkpoint — survives a rollback if parsing fails)
-  │
-  ▼
-5. Extract text (app/ml/parser/extract.py::extract_text):
-     - PDF: PyMuPDF page.get_text(); if a page's text is sparse
-       (<20 chars), render it to an image and OCR it (pytesseract)
-     - DOCX: python-docx paragraph text
-     - TXT: UTF-8 decode
-     - PNG/JPG/JPEG: direct OCR
-  │
-  ▼
-6. Structured extraction (app/ml/parser/structured.py::extract_structured):
-     - Regex: email, phone, years-of-experience ("N years")
-     - Heuristic: first short alpha-only line = candidate name guess
-     - SkillDictionary.match(text): longest-alias-first, word-boundary
-       regex match against the 48-skill dictionary, with evidence snippets
-     - Confidence score: base 0.3, +0.2 email, +0.15 name, +0.2/+0.1 skills,
-       +0.05 years, −0.15 if OCR was used; clamped [0,1]
-  │
-  ▼
-7. Create/update `candidates` row + `candidate_skills` rows (matched skills
-   only, source="extracted"). FLUSH (need candidate.id for FK).
-  │
-  ▼
-8. Embed chunks (app/ml/embedder via get_embedder()):
-     - "full" chunk = entire extracted text
-     - "summary" chunk = first 3 lines (if present)
-     - "skills" chunk = comma-joined matched skill names (if any)
-     - SentenceTransformerEmbedder.embed() -> list[list[float]] (384-dim,
-       L2-normalized) via asyncio.to_thread
-  │
-  ▼
-9. Replace all `resume_embeddings` rows for this candidate (delete + insert)
-  │
-  ▼
-10. resume.status=parsed, raw_text saved, audit log written, COMMIT
-    (any exception at steps 5-9 → rollback the parse-phase writes only,
-    resume.status=failed with truncated error message, COMMIT)
-  │
-  ▼
-Response: 200 {resume, candidate_id}
-```
+### 2. Object storage
+Raw bytes are uploaded to **Supabase Storage** at key
+`resumes/{org_id}/{resume_id}{ext}`, via `app/core/storage.py`. The `resumes`
+row is created/updated with `status=parsing` and **committed** (this commit
+is a checkpoint — see "Important Decisions" for why).
 
-**Job description flow** (`POST /api/v1/jobs`):
-```
-Create Job row → embed raw_text as a single "full" chunk (same embedder) →
-persist Job + JobEmbedding → COMMIT → return 201
-```
-No OCR/structured-extraction pipeline for jobs — skills/years are extracted
-on-the-fly at match/search time by reusing the resume parser's
-`SkillDictionary`/`guess_years_experience()` against the job's `raw_text`
-(no `job_skills` table, no separate JD parsing pipeline — a deliberate scope
-simplification).
+### 3. Text extraction (`app/ml/parser/extract.py::extract_text`)
+- **PDF**: PyMuPDF (`fitz`) `page.get_text()` per page. If a page's
+  extracted text is sparse (fewer than `OCR_MIN_CHARS_PER_PAGE`, default 20,
+  characters), that page is rasterized (`page.get_pixmap(dpi=200)`) and
+  OCR'd via pytesseract.
+- **DOCX**: `python-docx` paragraph text.
+- **TXT**: UTF-8 decode.
+- **PNG/JPG/JPEG**: OCR'd directly via pytesseract (no text-layer check —
+  images have none).
 
-**Semantic search flow** (`POST /api/v1/search`):
-```
-Look up job's "full" JobEmbedding vector
-  → ResumeEmbeddingRepository.search_similar(org_id, vector, chunk_type="full", limit)
-      - Postgres: SELECT candidate_id, embedding <=> :vector AS distance
-                  FROM resume_embeddings JOIN candidates ...
-                  WHERE org_id=... AND chunk_type='full'
-                  ORDER BY distance LIMIT :limit
-                  (score = 1 - distance; native pgvector HNSW-backed)
-      - Non-Postgres (tests only): fetch all matching rows, compute
-        cosine_similarity() in Python, sort, slice
-  → hydrate Candidate rows for the returned IDs (org-scoped)
-  → return ranked list with scores
-```
+### 4. OCR fallback
+`pytesseract` wraps the **system `tesseract-ocr` binary** — this is a real
+external dependency, not a pure-Python library. It must be installed
+separately on whatever host runs the backend. **This is the single biggest
+deployment risk in the project** — see "Deployment" and "Known Issues".
 
-**AI matching flow** (`POST /api/v1/match`):
-```
-Load Job (with embeddings) + Candidate (with embeddings + skills), org-scoped
-  → semantic_score = max(0, cosine_similarity(job_full_vec, candidate_full_vec))
-  → job_skills = SkillDictionary.match(job.raw_text) [reused parser code]
-  → candidate_skills = {cs.skill.canonical_name for cs in candidate.skills}
-  → matched = job_skills ∩ candidate_skills; missing = job_skills − candidate_skills
-  → skill_score = len(matched) / len(job_skills)  [1.0 if job has no recognized skills]
-  → required_years = guess_years_experience(job.raw_text)  [reused parser regex]
-  → experience_score:
-      - no requirement stated → 1.0
-      - requirement stated, candidate years unknown → 0.5
-      - both known → clamp(candidate_years / required_years, 0, 1)
-  → overall = clamp(0.5·semantic + 0.3·skill + 0.2·experience, 0, 1)
-  → LLM explanation:
-      prompt = "You are a recruiting assistant... using ONLY the facts
-                below — do not invent skills, scores, or experience..."
-                + overall_score, semantic_score, matched/missing skills,
-                  candidate/required years (all pre-computed, injected as text)
-      → GenerationEngine.generate(...) [Mock echoes the prompt; Claude
-        produces real prose] → on any exception, falls back to a templated
-        string, never fails the request
-  → upsert MatchResult (unique on job_id+candidate_id), COMMIT
-  → return 200
-```
+### 5. Structured/skill extraction (`app/ml/parser/structured.py::extract_structured`)
+- Regex extraction: email, phone, years-of-experience ("N years" pattern).
+- Heuristic: first short alpha-only line of the text = candidate name guess.
+- `SkillDictionary.match(text)`: longest-alias-first, word-boundary regex
+  matching against the 48-entry seeded skills dictionary, producing
+  evidence snippets per match.
+- Confidence score: base 0.3, +0.2 if email found, +0.15 if name found,
+  +0.2/+0.1 for skill-count signals, +0.05 if years found, −0.15 if OCR was
+  used anywhere in extraction; clamped to [0, 1].
+- This exact same `SkillDictionary.match()` and a public
+  `guess_years_experience()` function are **reused verbatim** for job
+  descriptions in the matching flow (M4) — there is no separate JD-parsing
+  pipeline.
 
-**Libraries/models used:**
-- `sentence-transformers` — `all-MiniLM-L6-v2` (384-dim) for embeddings
+### 6. Candidate + skill persistence
+Creates/updates the `candidates` row and `candidate_skills` rows (matched
+skills only, `source="extracted"`). Flushed (not yet committed) to obtain
+`candidate.id` for foreign keys used by the embedding step.
+
+### 7. Embedding generation (`app/ml/embedder/` via `get_embedder()`)
+Three chunks are embedded per candidate (all from the same
+`SentenceTransformerEmbedder`, `all-MiniLM-L6-v2`, 384-dim, L2-normalized,
+encoding offloaded to a thread via `asyncio.to_thread`):
+- `"full"` — the entire extracted text
+- `"summary"` — the first 3 lines of the text (if present)
+- `"skills"` — a comma-joined string of matched skill canonical names (if
+  any matched)
+
+All existing `resume_embeddings` rows for this candidate are replaced
+(delete + insert) on every (re-)parse.
+
+### 8. Persistence + final commit
+`resume.status = "parsed"`, `raw_text` saved, an audit log entry written,
+then **COMMIT**. If any exception occurred anywhere from step 3 through 7,
+only the parse-phase writes are rolled back; `resume.status = "failed"` with
+a truncated error message is set and committed separately (the resume row
+itself, committed at the step-2 checkpoint, survives).
+
+### 9. Job description embedding (`POST /api/v1/jobs`)
+Simpler, always-synchronous flow (this one was synchronous even
+pre-pivot): create the `Job` row → embed `raw_text` as a single `"full"`
+chunk → persist `Job` + `JobEmbedding` → commit → return `201`. No OCR, no
+structured extraction for jobs — skills/years are derived on the fly at
+search/match time by reusing the resume parser's `SkillDictionary`/
+`guess_years_experience()` against the job's `raw_text`.
+
+### 10. Vector search (`POST /api/v1/search`)
+Looks up the job's `"full"` embedding vector, then calls
+`ResumeEmbeddingRepository.search_similar(org_id, vector,
+chunk_type="full", limit)`:
+- **On Postgres**: `SELECT candidate_id, embedding <=> :vector AS distance
+  FROM resume_embeddings JOIN candidates ... WHERE org_id=... AND
+  chunk_type='full' ORDER BY distance LIMIT :limit` — native pgvector,
+  HNSW-index-backed, `score = 1 - distance`.
+- **On any other dialect** (tests only, SQLite): fetches all matching rows
+  and computes `cosine_similarity()` in pure Python, sorts, slices.
+Results are hydrated into `Candidate` rows (org-scoped — no cross-tenant
+leakage) and returned ranked.
+
+### 11. AI resume matching (`POST /api/v1/match`)
+Loads the `Job` (with embeddings) and `Candidate` (with embeddings +
+skills), both org-scoped. Then:
+- `semantic_score = max(0, cosine_similarity(job_full_vec, candidate_full_vec))`
+- `job_skills = SkillDictionary.match(job.raw_text)` (reused parser code)
+- `candidate_skills = {cs.skill.canonical_name for cs in candidate.skills}`
+- `matched = job_skills ∩ candidate_skills`; `missing = job_skills − candidate_skills`
+- `skill_score = len(matched) / len(job_skills)` (1.0 if the job text has no
+  recognized skills at all)
+- `required_years = guess_years_experience(job.raw_text)` (reused parser regex)
+- `experience_score`: 1.0 if no requirement is stated in the job text; 0.5
+  if a requirement is stated but the candidate's years are unknown; else
+  `clamp(candidate_years / required_years, 0, 1)`
+- `overall = clamp(0.5·semantic + 0.3·skill + 0.2·experience, 0, 1)`
+  (weights configurable via `MATCH_SEMANTIC_WEIGHT`/`MATCH_SKILL_WEIGHT`/
+  `MATCH_EXPERIENCE_WEIGHT`)
+
+### 12. LLM-generated match explanation
+The prompt instructs the model to act as a recruiting assistant and narrate
+**using ONLY the facts already computed above** (overall score, semantic
+score, matched/missing skills, candidate/required years — all injected as
+plain text into the prompt) — it is explicitly told not to invent skills,
+scores, or experience. Sent via `GenerationEngine.generate(...)`. The `mock`
+provider deterministically echoes; the `claude` provider (if
+`GENERATION_PROVIDER=claude` + `ANTHROPIC_API_KEY` are set) produces real
+prose from Claude. **Any exception during generation is caught and a
+templated fallback string is used instead** — an LLM failure never fails
+the whole match request.
+
+### 13. Upsert
+`MatchResult` is upserted keyed on `(job_id, candidate_id)` — re-matching
+the same pair updates the existing row rather than creating a duplicate.
+
+### Full list of models/libraries used in the ML pipeline
+- `sentence-transformers` — `all-MiniLM-L6-v2` (384-dim) for all embeddings
 - `pymupdf` (`fitz`) — PDF text extraction + page rasterization for OCR
 - `pytesseract` + system `tesseract-ocr` binary — OCR
 - `python-docx` — DOCX text extraction
 - `Pillow` — image handling for OCR
 - `pgvector` (Python package, `pgvector.sqlalchemy.Vector`) — native
   Postgres vector column type + comparator
-- `anthropic` — Claude SDK (real LLM, optional)
-- Plain `re` (regex) — email/phone/years-of-experience extraction, no NER
-  library used
+- `anthropic` — Claude SDK (real LLM, optional, behind `GENERATION_PROVIDER=claude`)
+- Plain `re` (regex) — email/phone/years-of-experience extraction; **no NER
+  library is used anywhere** in this project
 
 ---
 
-## 8. Repository Structure
+# Deployment
 
-```
-AI Resume Intelligence Platform/
-├── PROJECT_HANDOFF.md          ← this document
-├── README.md                   ← rewritten for the new architecture (uncommitted)
-├── .env.example                ← Supabase-based template (uncommitted rewrite)
-├── docs/
-│   ├── ARCHITECTURE.md         ← original design doc, "superseded" banner added (uncommitted)
-│   └── adr/
-│       ├── 0001-record-architecture-decisions.md
-│       └── 0002-authentication-and-csrf-strategy.md
-├── .github/workflows/
-│   ├── backend-ci.yml          ← ruff, mypy, pytest
-│   └── frontend-ci.yml         ← lint, typecheck, build
-├── backend/
-│   ├── pyproject.toml          ← source of truth for deps (dev install: pip install ".[dev]")
-│   ├── requirements.txt        ← NEW, for Vercel (must mirror pyproject.toml manually)
-│   ├── vercel.json             ← NEW, Vercel Python runtime config
-│   ├── .vercelignore           ← NEW, trims deployed function bundle
-│   ├── .env.example            ← Supabase-based template (uncommitted rewrite)
-│   ├── api/
-│   │   └── index.py            ← NEW, Vercel ASGI entrypoint (from app.main import app)
-│   ├── alembic/
-│   │   ├── env.py
-│   │   └── versions/
-│   │       ├── 304ea7613462_identity_and_auth.py
-│   │       ├── d59c71842e29_resumes_candidates_skills.py
-│   │       ├── 7a3f9c21b6de_semantic_search_embeddings.py
-│   │       └── 9d4e2a7f1c83_match_results.py
-│   ├── app/
-│   │   ├── main.py              ← FastAPI app factory, module-level `app`
-│   │   ├── core/
-│   │   │   ├── config.py        ← Settings (pydantic-settings), Supabase vars (rewritten)
-│   │   │   ├── security.py      ← Argon2, JWT
-│   │   │   ├── storage.py       ← Supabase Storage client (rewritten, was MinIO)
-│   │   │   ├── rate_limit.py    ← slowapi, in-process memory
-│   │   │   ├── logging.py, errors.py, middleware.py
-│   │   ├── db/
-│   │   │   ├── session.py       ← lazy async engine/sessionmaker
-│   │   │   ├── base.py, types.py ← EmbeddingVector dual-dialect type
-│   │   ├── models/               ← 18 ORM model files (see §5)
-│   │   ├── repositories/         ← one per aggregate, org-scoped base class
-│   │   ├── services/
-│   │   │   ├── auth_service.py
-│   │   │   ├── resume_service.py ← REWRITTEN: merged worker logic, synchronous
-│   │   │   ├── job_service.py, search_service.py, match_service.py
-│   │   ├── ml/
-│   │   │   ├── parser/           ← base.py, extract.py, structured.py
-│   │   │   ├── embedder/         ← base.py, fake.py, sentence_transformer.py, __init__.py
-│   │   │   ├── generation/       ← base.py, engine.py, providers/{mock,claude}.py
-│   │   │   ├── registry/, rag/, eval/, features/, explain/  ← EMPTY placeholders, never implemented
-│   │   ├── api/
-│   │   │   ├── deps.py           ← get_db, get_current_user, require_permissions, get_generation_engine
-│   │   │   ├── health.py         ← rewritten, no Redis check
-│   │   │   ├── v1/router.py      ← aggregates all routers
-│   │   │   └── v1/routers/       ← auth, resumes, candidates, jobs, search, match
-│   │   │   └── v1/schemas/       ← envelope, auth, resume, job, search, match
-│   │   ├── observability/        ← trace.py (Trace-ID middleware), metrics.py
-│   │   └── workers/               ← ⚠️ DELETED in the pivot (was: __init__.py, main.py, tasks/resume.py)
-│   └── tests/
-│       ├── conftest.py           ← REWRITTEN: no arq/queue, FakeStorage + FakeEmbedder
-│       ├── unit/                 ← security, parser (extract+structured), embedder, db_types
-│       └── integration/          ← auth, readiness, resumes, search, match
-├── frontend/
-│   ├── next.config.ts            ← "output: standalone" REMOVED (uncommitted)
-│   ├── .env.example
-│   └── src/
-│       ├── app/
-│       │   ├── page.tsx          ← landing, shows backend health
-│       │   ├── (auth)/login/page.tsx
-│       │   └── (dashboard)/{layout,dashboard/page}.tsx
-│       ├── lib/{api/client.ts, auth/context.tsx, utils.ts}
-│       └── components/{providers.tsx, ui/, features/}
-```
+## Current deployment plan
+- **Frontend** → Vercel (a Vercel project with Root Directory = `frontend`,
+  zero-config Next.js detection).
+- **Backend** → Vercel (a *separate* Vercel project with Root Directory =
+  `backend`, Python runtime via `@vercel/python`, detected via
+  `backend/vercel.json` + `backend/requirements.txt`).
+- **Database** → a real Supabase project's Postgres instance (with the
+  `pgvector` extension enabled), schema applied via `alembic upgrade head`.
+- **Storage** → the same Supabase project's Storage, a private bucket
+  (default name `resumes`, configurable via `SUPABASE_STORAGE_BUCKET`).
 
-**Deleted directories/files (uncommitted deletions):**
-`docker-compose.yml`, `docker-compose.override.yml`, `backend/Dockerfile`,
-`backend/.dockerignore`, `frontend/Dockerfile`, `frontend/.dockerignore`,
-`docker/` (entire dir incl. `docker/postgres/init.sql`), `backend/app/workers/`
-(entire dir), `backend/app/core/queue.py`.
+**Nothing has been deployed live yet.** All verification to date has been
+against a local Docker Postgres container standing in for Supabase, and
+against the hermetic pytest suite (SQLite + fakes). No real Supabase project
+or Vercel project has been exercised in this environment.
+
+## Why Docker was removed
+Docker Compose (Postgres+pgvector, Redis, MinIO containers) existed purely
+to support local development and self-hosted deployment of a
+horizontally-scalable service. Once the project's purpose was redefined as
+a portfolio piece that needs to be "trivially deployable" for a reviewer to
+see live, Docker added setup friction (a reviewer would need Docker
+installed, would need to run `docker compose up`, etc.) with no benefit to
+the ML story being told. It was removed entirely, along with both
+`Dockerfile`s, both `.dockerignore`s, and the `docker/` directory (including
+`docker/postgres/init.sql`).
+
+## Why Redis, ARQ, and MinIO were removed
+- **Redis + ARQ** existed solely to support asynchronous background
+  processing of resume uploads (a queue + worker process). Once the resume
+  pipeline was made synchronous (see below), there was nothing left for
+  them to do. Removing them also removes an entire category of "is the
+  worker process still running / did the job get picked up" operational
+  concerns that a portfolio reviewer should never have to think about.
+- **MinIO** was the self-hosted S3-compatible object storage used in the
+  Docker-based design. It required its own container to run and manage.
+  Since the project moved to Supabase for the database anyway, using
+  Supabase's own Storage product for files as well means **one managed
+  service** instead of "a managed Postgres + a self-hosted MinIO container,"
+  which is strictly simpler to deploy and explain.
+
+## Why Supabase replaced MinIO (specifically)
+Supabase was already the chosen destination for Postgres (for its
+first-class `pgvector` support and generous free tier), so using its
+Storage product too collapses "database" and "file storage" into a single
+external dependency with a single set of credentials, rather than two
+independent services to provision and monitor. The `core/storage.py`
+interface (`put_bytes`/`get_bytes`/`StorageObjectNotFoundError`) was
+preserved exactly, so no caller code (`ResumeService`) needed to change —
+only the implementation underneath swapped from a MinIO SDK client to the
+official async `supabase-py` client, using the **service role key** (bypasses
+Row Level Security — trusted server-side code, must never be exposed to the
+browser).
+
+## Why synchronous processing was chosen (over keeping async workers)
+Once Redis/ARQ were removed, resume processing had to either (a) become
+synchronous, or (b) find some other async mechanism (e.g. Vercel's own
+background functions, or a different queue product). Synchronous was
+chosen because: it requires zero additional infrastructure, it makes the
+API trivially easy to demo (`curl` a file, get a fully-processed resume
+back in one response, no polling), and the actual processing time for one
+resume (parse + OCR-if-needed + embed one short document) is small enough
+to fit comfortably within a single HTTP request/response cycle for a
+portfolio-scale demo (not validated at any real production scale — that
+tradeoff is explicit and accepted).
+
+**A real bug was found and fixed while making this change**: the resume row
+was originally only `flush()`ed (not `commit()`ed) before the risky
+parse/embed logic began. If parsing then failed and the code called
+`session.rollback()`, that rollback would undo the **resume row's own
+INSERT** (since it was never durably committed), leaving the ORM's identity
+map out of sync with the database — the subsequent `_mark_failed()` UPDATE
+would silently affect zero rows, losing the failure record entirely. Fixed
+by committing the `status=parsing` checkpoint **before** attempting the
+parse/embed logic, exactly mirroring what the original background-worker
+task did in its own separate transaction.
+
+## Why Vercel backend "may be problematic" — full audit findings
+
+A pre-deployment audit was performed (inspecting the actual dependency
+tree, the OCR mechanism, and Vercel's Python runtime constraints) and found
+**three concrete, evidence-based problems**:
+
+1. **OCR is a hard functional blocker.** `pytesseract` does not bundle the
+   `tesseract-ocr` binary — it shells out to a system binary that must
+   already be installed on the host. Vercel's `@vercel/python` builder only
+   installs Python packages from `requirements.txt`; it has **no mechanism
+   to install system/OS packages**, and no Dockerfile support for the
+   Python runtime (unlike Render or Fly.io, which do allow custom Docker
+   images). This was confirmed by recovering the project's own
+   pre-pivot `Dockerfile` from git history, which had an explicit
+   `apt-get install tesseract-ocr` step — that step simply cannot happen on
+   Vercel. **Consequence: any resume that needs OCR (scanned PDFs with a
+   sparse text layer, or direct image uploads) will fail parsing in
+   production.** Because of the checkpoint-commit bug fix described above,
+   this failure is *graceful* — the resume ends up with `status=failed` and
+   an error message, not a crash — but the feature will not work.
+   Text-native PDFs, DOCX, and TXT resumes are unaffected.
+2. **Function size risk.** `sentence-transformers` pulls in `torch` as a
+   transitive dependency. Installing `torch` from the default PyPI index
+   (with no explicit CPU-only pin) resolves to a build that bundles the
+   full CUDA/NVIDIA runtime stack (multiple gigabytes unpacked) — useless
+   on Vercel (no GPU available) and almost certainly over Vercel's
+   serverless function size ceiling (`backend/vercel.json` already has to
+   set the maximum allowed override, `"maxLambdaSize": "250mb"`). **A
+   mitigation has been applied** (see below): `backend/requirements.txt` now
+   pins the CPU-only torch build via `--extra-index-url
+   https://download.pytorch.org/whl/cpu` + `torch>=2.2,<3`. This
+   significantly reduces the bundle size but **does not guarantee** the
+   final combined bundle (torch + transformers + pymupdf + pillow + numpy)
+   fits under the limit — this remains an open, unverified risk until an
+   actual deployment is attempted.
+3. **Cold-start execution time risk.** The synchronous pipeline imports
+   `torch` and loads the MiniLM model weights (~90MB) on top of doing actual
+   OCR/parsing/embedding work, all inside one request. On a cold Vercel
+   function invocation, this could plausibly approach or exceed Vercel's
+   request duration caps (10s on Hobby, higher — up to 60s or more with
+   Fluid Compute — on paid plans), though this has not been measured
+   empirically.
+
+## The Render recommendation (offered, explicitly declined by the user)
+Given the above, **Render** (a Docker-based Web Service) was recommended as
+the simplest alternative backend host: it allows a normal Dockerfile (so
+`apt-get install tesseract-ocr` just works), runs as a long-lived container
+(no serverless size/cold-start ceiling), and needs no CLI tooling beyond a
+GitHub-connected dashboard (unlike Fly.io, which needs the `flyctl` CLI and
+manual volume/region configuration for a comparable setup). **The user was
+asked to choose between Render (recommended), Fly.io, or staying on
+Vercel-only, and explicitly chose to stay on Vercel-only, accepting the
+OCR-breaks-in-production and function-size-risk consequences that were
+spelled out to them at the time of the decision.** This is a deliberate,
+informed, user-owned decision — **do not silently re-litigate it or
+"helpfully" migrate the backend to Render/Fly.io without the user explicitly
+asking for that again.** If a live deployment attempt fails outright due to
+function size (not just OCR), that is the point at which revisiting the
+hosting choice becomes appropriate to raise with the user again — but raise
+it, don't just do it.
+
+## Deployment steps once a real Supabase/Vercel are available (not yet performed)
+1. Create a Supabase project; enable the `pgvector` extension (the migration
+   also defensively runs `CREATE EXTENSION IF NOT EXISTS vector`, but it can
+   also be enabled manually via the Supabase SQL Editor).
+2. Run `alembic upgrade head` from a local machine, pointed at the
+   Supabase `DATABASE_URL` (transaction pooler connection string, port
+   6543), to provision the full schema (including seeded RBAC + skills).
+3. Create a private Storage bucket (`resumes` by default).
+4. Create two Vercel projects from the same GitHub repo: backend (Root
+   Directory `backend`) and frontend (Root Directory `frontend`).
+5. Set all required environment variables on each project (see "Environment
+   Variables" below — this includes `COOKIE_SAMESITE=none` and
+   `COOKIE_SECURE=true` on the backend, which are **not** the defaults, and
+   are required specifically because the two Vercel projects will live on
+   different `*.vercel.app` subdomains, which browsers treat as different
+   *sites* — see "Important Decisions").
+6. Deploy both. Verify `GET /health` and `GET /ready` on the deployed
+   backend, then exercise the API via the curl examples in README.md.
+7. Watch the backend deployment closely for a function-size failure (the
+   CUDA-stack risk above) — if it fails, the fallback path is either
+   escalating to a higher size-limit Vercel tier if available, or
+   reconsidering Render/Fly.io (raise with the user, per above), or
+   swapping the `Embedder` implementation for a hosted embeddings API
+   behind the existing `Embedder` interface (`app/ml/embedder/`) — the
+   abstraction already supports this kind of provider swap without touching
+   callers.
 
 ---
 
-## 9. Environment Variables
+# Environment Variables
 
 | Variable | Required | Default | Purpose |
 |---|---|---|---|
-| `DATABASE_URL` | yes | (dev placeholder) | Async Postgres DSN (asyncpg driver). Supabase transaction pooler (port 6543) recommended for serverless. |
-| `SUPABASE_URL` | yes | `""` | Supabase project URL, used by the storage client |
-| `SUPABASE_ANON_KEY` | yes | `""` | Supabase anon/public key (fallback if service role key unset) |
-| `SUPABASE_SERVICE_ROLE_KEY` | yes | `""` | Server-side key, bypasses RLS — used preferentially for storage ops. NEVER expose to browser. |
-| `SUPABASE_STORAGE_BUCKET` | no | `"resumes"` | Bucket name for resume uploads |
-| `ENVIRONMENT` | no | `"development"` | `"production"` toggles JSON log output |
-| `LOG_LEVEL` | no | `"INFO"` | structlog level |
-| `MAX_UPLOAD_SIZE_MB` | no | `10` | Resume upload size limit |
-| `OCR_MIN_CHARS_PER_PAGE` | no | `20` | Below this per-page char count, trigger OCR fallback |
-| `GENERATION_PROVIDER` | no | `"mock"` | `"mock"` or `"claude"` |
-| `ANTHROPIC_API_KEY` | only if `claude` | `""` | Anthropic API key |
-| `ANTHROPIC_MODEL` | no | `"claude-sonnet-4-5"` | Claude model name |
-| `EMBEDDING_PROVIDER` | no | `"sentence-transformers"` | `"sentence-transformers"` or `"fake"` |
-| `EMBEDDING_MODEL` | no | `"all-MiniLM-L6-v2"` | HuggingFace model name |
-| `EMBEDDING_DIMENSION` | no | `384` | MUST match the model's real output dim |
-| `SEARCH_DEFAULT_LIMIT` | no | `10` | (currently unused by the search endpoint, which has its own default) |
-| `MATCH_SEMANTIC_WEIGHT` | no | `0.5` | Match score weighting |
-| `MATCH_SKILL_WEIGHT` | no | `0.3` | Match score weighting |
-| `MATCH_EXPERIENCE_WEIGHT` | no | `0.2` | Match score weighting |
-| `CORS_ORIGINS` | yes | `"http://localhost:3000"` | Comma-separated allowed origins |
-| `JWT_SECRET` | yes (32+ bytes in prod) | insecure dev default | Access-token signing secret |
-| `JWT_ALGORITHM` | no | `"HS256"` | JWT algorithm |
-| `ACCESS_TOKEN_TTL_MINUTES` | no | `15` | Access token lifetime |
-| `REFRESH_TOKEN_TTL_DAYS` | no | `7` | Refresh token lifetime |
-| `REFRESH_COOKIE_NAME` | no | `"tip_refresh"` | Cookie name |
-| `COOKIE_SECURE` | no | `False` | Set `True` behind HTTPS in prod |
-| `COOKIE_DOMAIN` | no | `None` | Cookie domain scope |
-| `COOKIE_SAMESITE` | no | `"strict"` | Cookie SameSite policy |
-| `RATE_LIMIT_STORAGE_URI` | no | `"memory://"` | slowapi backend (always memory now — no Redis) |
-| `RATE_LIMIT_AUTH` | no | `"10/minute"` | Auth endpoint rate limit |
-| `NEXT_PUBLIC_API_BASE_URL` | yes (frontend) | `"http://localhost:8000"` | Backend URL the browser calls |
+| `DATABASE_URL` | yes | dev placeholder (local Postgres) | Async Postgres DSN, asyncpg driver. **Production value:** Supabase's Transaction pooler connection string, e.g. `postgresql+asyncpg://postgres.YOUR_PROJECT_REF:YOUR_DB_PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres` (port 6543, not 5432). |
+| `SUPABASE_URL` | yes | `""` | Supabase project URL, e.g. `https://YOUR_PROJECT_REF.supabase.co`. Used by the storage client. |
+| `SUPABASE_ANON_KEY` | yes | `""` | Supabase anon/public key (fallback if the service role key is unset). |
+| `SUPABASE_SERVICE_ROLE_KEY` | yes | `""` | Server-side key, **bypasses Row Level Security** — used preferentially for storage ops. Never expose to the browser. |
+| `SUPABASE_STORAGE_BUCKET` | no | `"resumes"` | Bucket name for resume uploads. |
+| `ENVIRONMENT` | no | `"development"` | `"production"` toggles JSON log output. |
+| `LOG_LEVEL` | no | `"INFO"` | structlog level. |
+| `MAX_UPLOAD_SIZE_MB` | no | `10` | Resume upload size limit. |
+| `OCR_MIN_CHARS_PER_PAGE` | no | `20` | Below this per-page character count, a PDF page triggers OCR fallback. |
+| `GENERATION_PROVIDER` | no | `"mock"` | `"mock"` (zero-config, deterministic) or `"claude"` (real LLM). |
+| `ANTHROPIC_API_KEY` | only if `claude` | `""` | Anthropic API key. |
+| `ANTHROPIC_MODEL` | no | `"claude-sonnet-4-5"` | Claude model name. |
+| `EMBEDDING_PROVIDER` | no | `"sentence-transformers"` | `"sentence-transformers"` (real) or `"fake"` (tests only — meaningless in prod, do not use it there). |
+| `EMBEDDING_MODEL` | no | `"all-MiniLM-L6-v2"` | HuggingFace model name. |
+| `EMBEDDING_DIMENSION` | no | `384` | **MUST match the model's real output dimension** — not auto-detected. Changing `EMBEDDING_MODEL` without also updating this (and writing a new migration, per "never mix vector spaces") will silently produce wrong-shaped vectors or runtime errors. |
+| `SEARCH_DEFAULT_LIMIT` | no | `10` | Currently unused by the search endpoint (which has its own inline default) — dead config value. |
+| `MATCH_SEMANTIC_WEIGHT` | no | `0.5` | Match score weighting. |
+| `MATCH_SKILL_WEIGHT` | no | `0.3` | Match score weighting. |
+| `MATCH_EXPERIENCE_WEIGHT` | no | `0.2` | Match score weighting. |
+| `CORS_ORIGINS` | yes | `"http://localhost:3000"` | Comma-separated allowed browser origins. **Production value:** the frontend's exact deployed URL, e.g. `https://your-app.vercel.app` (no trailing slash). |
+| `JWT_SECRET` | yes (32+ bytes in prod) | insecure dev default | Access-token signing secret. **Must** be overridden with a real random 32+ byte value in production. |
+| `JWT_ALGORITHM` | no | `"HS256"` | JWT algorithm. |
+| `ACCESS_TOKEN_TTL_MINUTES` | no | `15` | Access token lifetime. |
+| `REFRESH_TOKEN_TTL_DAYS` | no | `7` | Refresh token lifetime. |
+| `REFRESH_COOKIE_NAME` | no | `"tip_refresh"` | Cookie name. |
+| `COOKIE_SECURE` | no | `False` | **Production value: `true`.** Required alongside `COOKIE_SAMESITE=none`. |
+| `COOKIE_DOMAIN` | no | `None` | Cookie domain scope; leave unset unless using a custom domain shared by both projects. |
+| `COOKIE_SAMESITE` | no | `"strict"` | **Production value (two separate `*.vercel.app` projects): `"none"`.** See "Important Decisions" for the full cross-site-cookie rationale — without this override, login/session-restore silently breaks in production despite working perfectly in every local/test environment. |
+| `RATE_LIMIT_STORAGE_URI` | no | `"memory://"` | slowapi backend — always in-process memory (no Redis exists anymore). |
+| `RATE_LIMIT_AUTH` | no | `"10/minute"` | Auth endpoint rate limit. |
+| `NEXT_PUBLIC_API_BASE_URL` | yes (frontend) | `"http://localhost:8000"` | Backend URL the browser calls. **Production value:** the deployed backend's Vercel URL. |
 
-**Removed in the pivot** (do not use): `REDIS_URL`, `MINIO_ENDPOINT`,
-`MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`, `MINIO_SECURE`.
+**Removed in the pivot (do not reintroduce, do not use):** `REDIS_URL`,
+`MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`, `MINIO_BUCKET`,
+`MINIO_SECURE`.
 
 Templates: `.env.example` (root, both backend+frontend vars),
-`backend/.env.example` (backend-only), `frontend/.env.example`.
+`backend/.env.example` (backend-only — **as of this writing, this template
+still does not list `COOKIE_SAMESITE`/`COOKIE_SECURE` production values;
+those are currently only documented in README.md's deployment section, not
+mirrored into the `.env.example` templates** — local dev doesn't need the
+override since `localhost:3000`/`localhost:8000` are same-site), and
+`frontend/.env.example`.
 
 ---
 
-## 10. Dependencies
-
-### Backend (`backend/pyproject.toml` — also mirrored in `backend/requirements.txt` for Vercel)
-
-| Package | Why |
-|---|---|
-| `fastapi` | Web framework |
-| `uvicorn[standard]` | ASGI server (local dev) |
-| `pydantic[email]` | Data validation, email format validation |
-| `pydantic-settings` | Env-var-based typed config |
-| `structlog` | Structured JSON logging |
-| `prometheus-client` | `/metrics` endpoint |
-| `sqlalchemy[asyncio]` | Async ORM |
-| `asyncpg` | Postgres async driver |
-| `alembic` | Migrations |
-| `argon2-cffi` | Password hashing |
-| `pyjwt` | JWT encode/decode |
-| `slowapi` | Rate limiting |
-| `python-multipart` | Multipart file upload parsing (FastAPI requirement) |
-| `supabase` | Supabase Storage (async client) + would-be Postgres project client |
-| `pymupdf` | PDF text extraction |
-| `python-docx` | DOCX text extraction |
-| `pytesseract` | OCR (wraps system tesseract binary) |
-| `pillow` | Image handling for OCR |
-| `sentence-transformers` | Embeddings (pulls in `torch`, `transformers`) |
-| `pgvector` | pgvector SQLAlchemy type + comparator |
-| `anthropic` | Claude LLM SDK |
-
-**Dev extras** (`pip install ".[dev]"`): `pytest`, `pytest-asyncio`,
-`httpx`, `aiosqlite` (hermetic test DB), `ruff`, `mypy`.
-
-**Removed in the pivot:** `arq`, `redis`, `minio`.
-
-### Frontend (`frontend/package.json`)
-
-| Package | Why |
-|---|---|
-| `next` (15.1.6) | Framework |
-| `react` / `react-dom` (19.0.0) | UI library |
-| `clsx` | Conditional class names |
-| `tailwind-merge` | Tailwind class merging (shadcn/ui convention) |
-
-**Dev:** `typescript`, `tailwindcss` (3.4.17), `postcss`, `autoprefixer`,
-`eslint` (9.18.0), `eslint-config-next`, `@types/*`.
-
-No changes to frontend dependencies during the pivot (only `next.config.ts`
-was edited to remove the Docker-era `output: "standalone"` setting).
-
----
-
-## 11. Configuration
-
-### Docker
-**Fully removed.** `docker-compose.yml`, `docker-compose.override.yml`,
-both `Dockerfile`s, both `.dockerignore`s, and the entire `docker/`
-directory were deleted. No Docker is used anywhere in the current
-architecture. (Stale Docker containers from earlier in this session may
-still be running on the development machine — see §14 Known Issues.)
-
-### Supabase
-Two things needed: a Postgres database (with `pgvector` extension enabled)
-and a Storage bucket. See README.md's "1. Supabase setup" section
-(rewritten in the pivot) for exact dashboard/SQL steps. Schema is applied
-via `alembic upgrade head` pointed at the Supabase `DATABASE_URL` — no
-separate hand-written SQL migration file needed (though the extension can
-also be enabled manually via `create extension if not exists vector;` in
-the Supabase SQL Editor as a fallback/alternative).
-
-### pgvector
-Enabled via `CREATE EXTENSION IF NOT EXISTS vector` (run defensively inside
-migration `7a3f9c21b6de`, or manually in Supabase's SQL Editor / Extensions
-UI). Vector columns are `vector(384)` (native pgvector type, via
-`pgvector.sqlalchemy.Vector`). Indexes are HNSW with `vector_cosine_ops`.
-Similarity queries use the `<=>` (cosine distance) operator.
-
-### Storage
-Supabase Storage, bucket configurable via `SUPABASE_STORAGE_BUCKET`
-(default `resumes`), must be created as **private**. Server-side access
-uses the `SUPABASE_SERVICE_ROLE_KEY` (bypasses Row Level Security).
-
-### LLM configuration
-`GENERATION_PROVIDER=mock` (default, zero external calls, deterministic) or
-`GENERATION_PROVIDER=claude` (requires `ANTHROPIC_API_KEY`,
-`ANTHROPIC_MODEL` optional, default `claude-sonnet-4-5`).
-
-### Embedding configuration
-`EMBEDDING_PROVIDER=sentence-transformers` (default, real model,
-`EMBEDDING_MODEL`/`EMBEDDING_DIMENSION` configurable) or
-`EMBEDDING_PROVIDER=fake` (deterministic, offline, used by tests — not
-intended for production use, would produce meaningless search results if
-used in prod since it's a hashing trick, not a real semantic model).
-
----
-
-## 12. Tests
+# Testing
 
 ### Unit tests (`backend/tests/unit/`)
 - `test_security.py` — Argon2 hashing, JWT create/decode, tampered-token
   rejection, refresh-token hash determinism.
 - `test_parser_extract.py` — PDF text-layer extraction, PDF OCR fallback
-  (real tesseract invocation on generated fixture images), DOCX, TXT, image
-  OCR, unsupported-extension error.
+  (real tesseract invocation on generated fixture images — **this test
+  requires tesseract-ocr to be installed in whatever environment runs the
+  test suite**), DOCX, TXT, image OCR, unsupported-extension error.
 - `test_parser_structured.py` — email/phone/name/years extraction, skill
   dictionary matching (aliases, case-insensitivity, substring
-  false-positive avoidance), confidence scoring (OCR penalty, signal boosts).
+  false-positive avoidance), confidence scoring (OCR penalty, signal
+  boosts).
 - `test_embedder.py` — `FakeEmbedder` determinism, vector normalization,
   vocabulary-overlap-tracks-similarity property, `cosine_similarity` util
   (identical/orthogonal/zero-vector cases).
 - `test_db_types.py` — `EmbeddingVector` round-trips correctly on SQLite
-  (JSON fallback path only — the pgvector path is verified live, not in
-  this hermetic test).
+  (JSON fallback path only — the pgvector path is verified live against
+  real Postgres, not in this hermetic test).
 
 ### Integration tests (`backend/tests/integration/`)
 - `test_auth.py` — register/login/refresh/logout/reuse-detection/me, full
   cookie-attribute assertions.
 - `test_readiness.py` — `/ready` returns `200` with `{"database": "ok"}`
-  when the DB is reachable (rewritten in the pivot — no more Redis case).
-- `test_resumes.py` — upload→parse→candidate (full pipeline, **now
-  asserts `200` not `202`**), status retrieval, 404, auth-required,
-  unsupported-type (415), oversized (413), idempotent re-upload (rewritten
-  in the pivot — no more queue/enqueued assertions).
+  when the DB is reachable.
+- `test_resumes.py` — upload→parse→candidate (full pipeline, asserts `200`
+  not `202`), status retrieval, 404, auth-required, unsupported-type (415),
+  oversized (413), idempotent re-upload.
 - `test_search.py` — job creation embeds, search ranks the relevant resume
   first, org isolation (404 across orgs), permission requirement.
 - `test_match.py` — score/skill-overlap/explanation computation, idempotent
   upsert, 404 for unknown job, permission requirement.
 
-### Test infrastructure (`backend/tests/conftest.py`, rewritten in the pivot)
-- In-memory SQLite (`StaticPool`, single shared connection) built via
-  `Base.metadata.create_all` — **not** via Alembic migrations.
-- `FakeStorage` (in-memory dict) monkeypatched over `app.core.storage.{put_bytes,get_bytes}`.
-- `FakeEmbedder` monkeypatched over `get_embedder` at **both** import sites
-  that resolve it directly: `app.services.resume_service` and
-  `app.services.job_service`.
-- `get_generation_engine`/Mock provider used as-is (already the zero-config
-  default — no patching needed).
-- RBAC (10 permissions, 2 roles) and 7 test skills seeded per-test.
-- Rate limiter globally disabled (`limiter.enabled = False`) for
-  deterministic tests.
-- **No more `InlineQueue` class or arq/worker patching** — removed in the
-  pivot since there's no queue anymore; the synchronous service call IS the
-  test path.
+### Test infrastructure (`backend/tests/conftest.py`)
+In-memory SQLite (`StaticPool`, single shared connection) built via
+`Base.metadata.create_all` (**not** via Alembic). `FakeStorage` (in-memory
+dict) monkeypatched over `app.core.storage.{put_bytes,get_bytes}`.
+`FakeEmbedder` monkeypatched over `get_embedder` at both import sites that
+resolve it directly (`app.services.resume_service` and
+`app.services.job_service`). RBAC (10 permissions, 2 roles) and 7 test
+skills seeded per-test. Rate limiter globally disabled
+(`limiter.enabled = False`). Tests override the `get_db` FastAPI dependency
+directly — **`app/db/session.py::get_engine()` is never invoked by the test
+suite**, it is exclusively the production/asyncpg code path (this matters:
+a recent fix to `get_engine()`'s pooling/connect_args, described below, was
+safe to make precisely because tests don't touch it).
 
-### Current test status (as of the last run in this session)
-- **52 tests passing**, 0 failing (was 53 before the pivot; one Redis-down
-  readiness test was removed since there's no Redis to go down).
+### Current status (last verified in this environment)
+- **52 tests passing, 0 failing.**
 - `ruff check .` — clean.
 - `ruff format --check .` — clean.
-- `mypy app` (strict mode) — clean, 92 source files.
-- **Live verification against real Postgres+pgvector** (Docker container,
-  not Supabase) performed multiple times throughout the session — most
-  recently confirmed the full synchronous flow (register → upload_and_process
-  → idempotent re-upload → candidate correctness → job creation → search
-  ranking → match scoring) produces correct results, matching hand-computed
-  expected values.
-- **NOT verified:** an HTTP-level (live uvicorn server) check of the
-  synchronous flow was started (test data truncated in the real Postgres
-  DB) but the actual server-driven check was **interrupted before running**
-  when the context-limit warning arrived. This should be the first thing
-  the next session does if further verification is wanted, though the
-  service-layer verification already gives high confidence.
-- **NOT tested at all:** anything against a real Supabase project or a real
-  Vercel deployment (no credentials available in this environment).
+- `mypy app` (strict mode) — clean, across 92 source files.
+- This status was re-verified **after** the most recent uncommitted
+  deployment fixes (the `session.py` pooling change and the
+  `requirements.txt` torch pin) — both changes are confirmed not to have
+  broken anything.
+- **Live verification against real Postgres+pgvector** (a Docker container,
+  standing in for Supabase — not a real Supabase project) has been
+  performed multiple times: the full synchronous flow (register → upload →
+  idempotent re-upload → candidate correctness → job creation → search
+  ranking → match scoring) produces correct, hand-checked results.
+- **Never tested:** anything against a real Supabase project, a real
+  Vercel deployment, or an HTTP-level (live uvicorn server) run of the full
+  synchronous flow (though the 52 hermetic integration tests do exercise
+  the full ASGI request path, just against SQLite, not Postgres).
 
 ---
 
-## 13. Important Design Decisions
+# Completed Work
 
-1. **Modular monolith, not microservices** — established at M0, unchanged
-   throughout. Clean module boundaries (api → services → repositories →
-   models) so components *could* be extracted later, without doing so
-   prematurely.
+### M0 — Foundations (walking skeleton)
+Repo scaffolding, Docker Compose (Postgres+pgvector, Redis, MinIO — later
+all removed in the pivot), FastAPI app factory, Next.js shell, CI
+(ruff/mypy/pytest for backend, lint/typecheck/build for frontend),
+structured logging, Trace-ID middleware, the Generation Engine abstraction
+(only the Mock provider at this stage), `/health` endpoint, developer docs.
+Established the modular-monolith layering (api → services → repositories →
+models) and the response-envelope pattern (finalized in M1). Introduced the
+provider-agnostic Generation Engine from day one (not retrofitted later) so
+LLM vendor swaps are config-only.
+
+### M1 — Identity & Authentication
+Full identity domain: organizations, users, profiles, preferences, roles,
+permissions, refresh_tokens, audit_logs. Register/login/refresh/logout
+flows. Argon2id hashing, JWT access + rotating refresh cookie with reuse
+detection, RBAC seeded via migration, rate limiting, CORS,
+security-headers middleware, deep readiness check (DB +, at the time,
+Redis — the Redis check was removed in the pivot), the `{data, meta:
+{trace_id}}` response envelope, protected Next.js dashboard shell, client
+auth context with silent session restore, `get_current_user`/
+`require_permissions` dependencies, org-scoped repository base class.
+Access token kept in-memory client-side (XSS-resistant); refresh token in
+an httpOnly `SameSite=strict` cookie scoped to `/api/v1/auth`
+(CSRF-resistant by construction, per ADR 0002). Refresh rotation with
+family-based reuse detection: replaying an already-rotated refresh token
+revokes the entire token family, forcing re-login (theft response). Every
+new org's first user is auto-assigned `admin`.
+
+### M2 — Resume Ingestion & Parsing
+`Resume`, `Candidate`, `Skill`, `CandidateSkill` models. Object storage
+abstraction (originally MinIO, replaced by Supabase Storage in the pivot —
+interface unchanged). PDF/DOCX/TXT/image text extraction with OCR fallback.
+Heuristic structured extraction (regex + first-non-empty-line name guess)
++ dictionary-based skill matching (48-entry dictionary, longest-match-first,
+word-boundary regex, evidence snippets). Upload/status API. File-hash-based
+upload deduplication. LLM-based extraction (the architecture's originally
+envisioned "primary" strategy) was **deliberately deferred permanently** —
+using the Mock provider to "extract" real candidate data would write
+placeholder text into records, so only the rule/dictionary strategy was
+ever built. `SkillDictionary.match()` established here is reused verbatim
+for job descriptions in M4. **Bug found and fixed:** the storage key was
+originally built from `resume.id` before the ORM object was flushed
+(`mapped_column(default=uuid.uuid4)` only resolves at flush time) — fixed
+by explicitly generating `id=uuid.uuid4()` at `Resume(...)` construction
+time.
+
+### M3 — Semantic Search
+`Embedder` abstraction (`SentenceTransformerEmbedder` + `FakeEmbedder`).
+Dual-dialect `EmbeddingVector` column type. `Job`, `JobEmbedding`,
+`ResumeEmbedding` models + migration with native pgvector columns and HNSW
+indexes. The (at-the-time still arq-based) resume worker task extended to
+embed full/summary/skills chunks per candidate. `JobService` (create +
+embed synchronously). `SearchService` + dialect-aware `search_similar()`
+repository method. `POST /jobs`, `GET /jobs/{id}`, `POST /search`
+endpoints. Default embedding model chosen as `all-MiniLM-L6-v2` (384-dim)
+rather than a larger model, for CI/test speed. **No Model Registry table
+was built** — models are versioned via a plain `model_version` string
+column on each embedding row, a deliberate scope cut. Chunking limited to
+`full`/`summary`/`skills` (no separate `experience` chunk, since no
+structured work-history array exists).
+
+### M4 — AI Resume Matching
+`MatchResult` model + migration (one table, no batch-run wrapper).
+`MatchService`: transparent weighted score = `0.5×semantic + 0.3×skill_overlap
++ 0.2×experience_alignment`. Skill overlap reuses `SkillDictionary` against
+the job's `raw_text`. Experience alignment reuses `guess_years_experience()`
+(made public/exported from the M2 parser module) against the job's
+`raw_text`, compared to `candidate.years_experience`. Real Claude generation
+provider added behind the existing Generation Engine. `POST /match`
+endpoint, grounding the LLM prompt in already-computed facts only. **Bug
+found and fixed:** the pgvector cosine-distance query (`Column.op("<=>")`)
+needed an explicit `return_type=Float` — without it, SQLAlchemy inferred the
+result column's type from the left operand (the vector column itself) and
+tried to decode a scalar distance float as if it were a vector string,
+raising `TypeError: 'float' object is not subscriptable`. Only surfaced
+when tested against real Postgres (SQLite tests never exercised this code
+path).
+
+### "The Pivot" — Infrastructure Simplification (now committed, `8836a82`)
+Complete removal of Docker Compose, Redis, ARQ workers, MinIO, and the job
+queue abstraction. Supabase Storage replaces MinIO (same interface, new
+implementation). The `parse_resume` arq task's logic was merged into
+`ResumeService.upload_and_process()` — fully synchronous, single-transaction
+(with a checkpoint-commit). `POST /api/v1/resumes` now returns `200` (was
+`202`). Health checks and rate limiting simplified accordingly. Vercel
+deployment config added (`backend/vercel.json`, `backend/api/index.py`,
+`backend/requirements.txt`, `backend/.vercelignore`). Frontend's Docker-era
+`output: "standalone"` removed. README completely rewritten.
+`docs/ARCHITECTURE.md` given a "superseded" banner. **Two bugs found and
+fixed during this pivot**: the checkpoint-commit bug (see "Why synchronous
+processing was chosen" above), and a timezone-naive `sa.column()`/
+`sa.table()` bulk-insert helper mismatch in the M1 and M2 migrations'
+seed-data helpers (`created_at`/`updated_at` declared as bare `sa.DateTime`
+instead of `sa.DateTime(timezone=True)`, causing an asyncpg `DataError` when
+seeding against real Postgres — only surfaced against real Postgres, never
+against SQLite).
+
+### Post-pivot deployment-fix pass (this session, uncommitted — see "Current Git Status")
+A pre-deployment audit was performed (see "Deployment" section above for
+the full findings). Three deployment-only fixes were made:
+1. `backend/app/db/session.py`: added `NullPool` + `connect_args=
+   {"statement_cache_size": 0}` to the async engine — required for
+   compatibility with Supabase's pgbouncer transaction pooler (see
+   "Important Decisions").
+2. `backend/requirements.txt`: pinned a CPU-only torch build to reduce
+   Vercel function bundle size.
+3. `README.md`: corrected a factual error (falsely claimed Vercel already
+   has the system packages `pytesseract` needs), and documented the
+   `COOKIE_SAMESITE=none`/`COOKIE_SECURE=true` requirement with full
+   rationale, plus an honest note that OCR will not function on this
+   deployment target.
+
+All three changes were verified not to break the test suite, ruff, or mypy.
+
+---
+
+# Current Git Status
+
+- **Branch:** `main`
+- **Latest commit:** `8836a8271a1849825fa6e8664bb58736b905e30` —
+  `"refactor: simplify infrastructure for ML-portfolio deployment"` (this is
+  the pivot commit: 36 files changed, 2024 insertions, 874 deletions).
+- **Uncommitted changes (working tree, not staged):**
+  - `README.md` — modified (COOKIE_SAMESITE/COOKIE_SECURE documentation,
+    OCR limitation note, corrected factual error about Vercel).
+  - `backend/app/db/session.py` — modified (NullPool + statement_cache_size
+    fix for pgbouncer compatibility).
+  - `backend/requirements.txt` — modified (CPU-only torch pin).
+- **Untracked files:**
+  - `package-lock.json` (repo root) — **this is a stray/accidental file**,
+    an essentially empty lockfile (`{"name": "AI Resume Intelligence
+    Platform", "lockfileVersion": 3, "requires": true, "packages": {}}`),
+    almost certainly produced by running `npm install` at the repo root by
+    mistake instead of inside `frontend/` (which has its own, real,
+    already-committed `package-lock.json`). **Do not commit this file.** It
+    should either be deleted or left untracked/gitignored; it is not part
+    of the project.
+
+## Why the three modified files are left uncommitted
+The user paused implementation immediately after these three fixes were
+made and verified (tests/ruff/mypy all still green), specifically to
+request this handoff document, **before** deciding whether to commit them.
+No instruction has been given yet to commit. **Do not commit anything
+without an explicit, fresh instruction to do so** — this includes these
+three already-made fixes. When you do commit (once asked), stage only these
+three files explicitly by path (never `git add -A`/`git add .`) to avoid
+accidentally picking up the stray root `package-lock.json`.
+
+---
+
+# Important Decisions
+
+Numbered for reference; "why" is included for every one so future
+trade-off judgment calls can be made consistently.
+
+1. **Modular monolith, not microservices.** Clean layering (api → services
+   → repositories → models) so components *could* be extracted later,
+   without doing so prematurely. Unchanged since M0.
 2. **Response envelope** `{data, meta: {trace_id}}` for all success
-   responses; errors are RFC 9457 `problem+json`.
+   responses; errors are RFC 9457 `problem+json`. Consistent since M1.
 3. **JWT access (in-memory client-side) + rotating refresh (httpOnly
-   SameSite=strict cookie)** — chosen for XSS/CSRF resistance without a
-   server-side session store. Refresh reuse triggers family-wide revocation
-   (theft response).
+   cookie)** — XSS/CSRF resistance without a server-side session store.
+   Reuse triggers family-wide revocation.
 4. **Argon2id** for password hashing (not bcrypt) — modern default.
 5. **Cross-dialect `EmbeddingVector` type** — native pgvector on Postgres,
    JSON fallback on SQLite — lets the same ORM model definitions serve both
    production (Postgres via Alembic) and hermetic tests (SQLite via
    `create_all`), without ever running Alembic against SQLite.
-6. **Lazy singletons everywhere** — `get_settings()` (`lru_cache`),
-   `get_engine()`/`get_sessionmaker()`, `get_embedder()`,
-   `get_generation_engine()` — nothing expensive happens at import time;
-   this is what makes hermetic testing and serverless cold-starts both
-   practical.
-7. **Provider-agnostic Generation Engine** (`GenerationProvider` Protocol +
-   registry dict) — `mock` is always the safe zero-config default; `claude`
-   is a real, working second implementation, added specifically to make the
-   "LLM integration" portfolio claim genuine rather than aspirational.
+6. **Lazy singletons everywhere** (`get_settings()`, `get_engine()`/
+   `get_sessionmaker()`, `get_embedder()`, `get_generation_engine()`) —
+   nothing expensive happens at import time. This is what makes hermetic
+   testing *and* serverless cold starts both practical.
+7. **Provider-agnostic Generation Engine** — `mock` is always the safe
+   zero-config default; `claude` is a real, working second implementation,
+   added specifically to make the "LLM integration" portfolio claim genuine.
 8. **Provider-agnostic Embedder** — same pattern; `FakeEmbedder` uses a
    hashing-trick bag-of-words (not pure random hashing) so it's still
-   *meaningfully* testable (vocabulary overlap → higher similarity), while
-   remaining 100% offline/deterministic.
-9. **LLM explanations are strictly grounded** — the LLM is only ever asked
-   to narrate pre-computed facts (scores, matched/missing skills, years); it
-   is never the source of the facts themselves. This is a load-bearing
-   design principle carried from the very first architecture document
-   through every milestone.
-10. **Match score formula is a transparent weighted sum**
-    (`0.5·semantic + 0.3·skill + 0.2·experience`), not a black-box model —
-    explainability was treated as a first-class product requirement, not
-    an afterthought.
+   *meaningfully* testable while remaining 100% offline/deterministic.
+9. **LLM explanations are strictly grounded** — the LLM only ever narrates
+   pre-computed facts; never the source of the facts themselves. Load-
+   bearing design principle carried through every milestone.
+10. **Match score is a transparent weighted sum**, not a black-box model —
+    explainability treated as a first-class product requirement.
 11. **Skill/JD extraction code is shared** — `SkillDictionary.match()` and
-    `guess_years_experience()` are used verbatim for both resumes and job
-    descriptions. No parallel JD-parsing pipeline was built.
+    `guess_years_experience()` used verbatim for both resumes and job
+    descriptions. No parallel JD-parsing pipeline.
 12. **Deliberately-skipped infrastructure** (per explicit "prioritize ML
-    over infra" instruction mid-project): no Model Registry DB table (model
-    identity is just a `model_version` string column), no Feature Store, no
-    Prompt Registry, no Evaluation Framework, no RAG-pipeline
-    infrastructure, no Observability DB table. The `app/ml/{registry,rag,
-    eval,features,explain}/` packages exist as empty placeholders with
-    explanatory docstrings, not as built features.
-13. **`MatchResult` simplified to one table** (not the original
-    `match_runs`+`match_results` two-table batch-tracking design) — direct
-    candidate-vs-job matches only, computed on demand.
+    over infra" instruction): no Model Registry, Feature Store, Prompt
+    Registry, Evaluation Framework, RAG-pipeline infra, Observability DB
+    table. The `app/ml/{registry,rag,eval,features,explain}/` packages are
+    empty placeholders with docstrings, not built features. This is
+    intentional — do not treat their emptiness as unfinished work to
+    complete unprompted.
+13. **`MatchResult` simplified to one table** (not two-table batch-run
+    design) — direct candidate-vs-job matches only, computed on demand.
 14. **`Job` model trimmed** — no `job_skills` table, no structured JD
-    parsing; skills/years are derived on the fly from `raw_text` by reusing
-    resume-parser code.
+    parsing; skills/years derived on the fly from `raw_text`.
 15. **Idempotent upload via file-hash dedup** — re-uploading identical
     bytes returns the existing (already-`parsed`) record without
     reprocessing; a previously-`failed` upload is retried.
 16. **Explicit `id=uuid.uuid4()` at construction time**, not relying on the
-    ORM column default (which only resolves at flush) — required for
-    correctness whenever the id is needed *before* the first flush (e.g.
-    building a storage key).
+    ORM column default (which only resolves at flush) — required whenever
+    the id is needed *before* the first flush (e.g. building a storage key).
 17. **Commit-before-risky-work checkpointing** — the "parsing" status
-    transition is committed *before* the parse/embed logic runs, so that a
-    failure's `rollback()` can't undo the resume row's own existence (fixed
-    a real bug — see §3 pivot section and §14).
-18. **Dialect-aware vector search** — native pgvector `<=>` operator (with
-    explicit `return_type=Float`) in production; Python brute-force cosine
-    fallback only for SQLite-backed tests. The fallback path is clearly
-    documented as test-only, not a "real" implementation choice.
+    transition is committed *before* the parse/embed logic runs, so a
+    failure's `rollback()` can't undo the resume row's own existence.
+18. **Dialect-aware vector search** — native pgvector `<=>` (with explicit
+    `return_type=Float`) in production; Python brute-force cosine fallback
+    only for SQLite-backed tests. The fallback is test-only, not a "real"
+    implementation choice.
 19. **THE PIVOT: synchronous over asynchronous, infra-minimal over
-    scalable** — explicitly re-prioritized by the user mid-project. Redis,
-    ARQ, MinIO, Docker Compose all removed. Everything now happens in one
-    request. This is the single biggest architectural decision in the
-    project's history and is treated as final/current, not provisional.
+    scalable** — the single biggest architectural decision in the
+    project's history, explicitly re-prioritized by the user mid-project
+    for the "portfolio, not SaaS" goal. Treated as final/current, not
+    provisional.
 20. **Two separate Vercel projects** (not a monorepo build trick) for
-    frontend and backend — simplest standard pattern, avoids fighting
-    Vercel's build system.
+    frontend and backend — simplest standard pattern.
 21. **`requirements.txt` alongside `pyproject.toml`** — accepted
     duplication because Vercel's Python builder needs it; documented as
-    requiring manual sync.
+    requiring manual sync, with one now-documented deliberate exception
+    (the CPU-only torch pin, decision #24 below).
 22. **The sentence-transformers/Vercel size-limit risk was surfaced, not
-    hidden** — the README explicitly documents this as a known trade-off
-    with a mitigation path (swap the `Embedder` implementation), rather
-    than silently claiming the deployment will definitely work.
+    hidden** — documented in the README as a known trade-off with a
+    mitigation path, not silently claimed to definitely work.
+23. **User explicitly kept the backend on Vercel despite a documented
+    recommendation to move it to Render.** Presented with clear evidence
+    that OCR cannot function on Vercel's Python runtime and that the
+    torch/sentence-transformers bundle may not fit the function size limit,
+    the user chose "keep Vercel anyway" via an explicit multiple-choice
+    decision. **This is a final, informed, user-owned decision as of this
+    writing — respect it. Do not unilaterally migrate hosting providers.**
+    If circumstances change (e.g. a real deployment attempt fails
+    outright), raise it with the user again rather than silently acting.
+24. **CPU-only torch pin in `requirements.txt` (not `pyproject.toml`)** —
+    a narrow, deliberate, documented exception to the "keep both files in
+    sync" rule, added specifically to reduce Vercel function bundle size;
+    local dev doesn't need or want this constraint.
+25. **`connect_args={"statement_cache_size": 0}` + `NullPool` on the async
+    engine** — required because Supabase's recommended Transaction pooler
+    runs pgbouncer in transaction mode, which is incompatible with
+    asyncpg's client-side prepared-statement cache (a statement prepared on
+    one pooled connection can be replayed against a different backend
+    connection under pgbouncer, raising `DuplicatePreparedStatementError`).
+    This bug would not have been caught by any testing performed so far
+    (hermetic tests use SQLite and never touch this code path at all; the
+    local Docker-Postgres verification connects directly, with no pgbouncer
+    in front of it) — it would only have surfaced against a real Supabase
+    project under concurrent load. Confirmed safe (tests still 52/52
+    passing) because `app/db/session.py::get_engine()` is exclusively the
+    production code path — no test exercises it.
+26. **`COOKIE_SAMESITE=none` + `COOKIE_SECURE=true` required in
+    production** (not the code defaults of `strict`/`False`) — because the
+    frontend and backend are two separate Vercel projects on different
+    `*.vercel.app` subdomains, which browsers treat as different *sites*
+    (not merely different origins on the same site) per the Public Suffix
+    List (`vercel.app` itself is on that list, similar to `github.io`). The
+    default `SameSite=strict` cookie would never be sent by the browser on
+    the cross-site `fetch(..., {credentials: "include"})` calls the
+    frontend makes to the backend, silently breaking login/session-restore
+    in production while working perfectly in every local/test environment
+    (where frontend and backend both live under `localhost`, which *is*
+    same-site). This is a pure environment-variable fix — no code change
+    was needed, since both `cookie_samesite` and `cookie_secure` were
+    already read from `Settings` rather than hardcoded.
 
 ---
 
-## 14. Known Issues
+# Known Issues
 
-### Bugs found and FIXED during this session (documented for institutional memory)
-1. **Resume storage-key collision** (M2-era): `resume.id` was read before
-   the first `flush()`, so two uploads in the same session/transaction both
-   computed the same (`None`-based) storage key and silently overwrote each
-   other's file. Fixed by explicit `id=uuid.uuid4()` at `Resume(...)`
-   construction.
-2. **pgvector scalar/vector type confusion**: `Column.op("<=>")` without an
-   explicit `return_type=Float` caused SQLAlchemy to decode the resulting
-   scalar distance value using the *column's* vector type, crashing with
-   `TypeError: 'float' object is not subscriptable`. Fixed by adding
-   `return_type=Float` to the `.op()` call in
-   `ResumeEmbeddingRepository._search_postgres`.
-3. **Timezone-naive seed-migration bulk_insert helper columns**: the
-   `sa.table()`/`sa.column()` helpers used for `op.bulk_insert()` in the M1
-   and M2 migrations declared `created_at`/`updated_at` as bare
-   `sa.DateTime` instead of `sa.DateTime(timezone=True)`, causing an
-   asyncpg `DataError` when seeding against real Postgres (never caught by
-   SQLite tests). Fixed in both migration files.
-4. **Rollback-wipes-the-resume-row bug** (found during the pivot): merging
-   the worker's parse logic into the synchronous service initially only
-   `flush()`ed (not `commit()`ed) the resume row before starting the risky
-   parse phase, so a failure's `rollback()` would silently undo the resume
-   row's own insert. Fixed by committing the "parsing" checkpoint first.
+### Confirmed bugs, already fixed (kept here for institutional memory — do not "re-fix" these, they are resolved)
+1. Resume storage-key collision from reading an ORM-default UUID before
+   `flush()` (M2-era) — fixed via explicit `id=uuid.uuid4()`.
+2. pgvector scalar/vector type confusion (missing `return_type=Float`) —
+   fixed in `ResumeEmbeddingRepository._search_postgres`.
+3. Timezone-naive seed-migration bulk_insert helper columns in the M1 and
+   M2 migrations — fixed in both migration files.
+4. Rollback-wipes-the-resume-row bug (found during the pivot) — fixed via
+   the checkpoint-commit pattern.
+5. asyncpg + pgbouncer prepared-statement incompatibility — fixed via
+   `NullPool` + `statement_cache_size=0` (uncommitted, see "Current Git
+   Status").
 
 ### Open issues / not yet resolved
-1. **⚠️ The entire pivot is uncommitted.** Top priority for the next session.
-2. **HTTP-level (live uvicorn) verification of the synchronous flow was
-   interrupted** before running — was in progress (test data truncated,
-   server start not yet issued) when the context-limit warning arrived.
-   Service-layer verification (calling `ResumeService`/`SearchService`/
-   `MatchService` directly against real Postgres) was completed and passed,
-   giving reasonably high confidence, but the actual HTTP request/response
-   cycle through FastAPI's routing/dependency layer for the synchronous
-   flow was not re-confirmed live (though it IS covered by the 52 passing
-   hermetic integration tests using the `api` fixture, which does exercise
-   the full ASGI request path — just against SQLite, not Postgres).
-3. **Stale Docker containers may still be running** on the development
-   machine (`airesumeintelligenceplatform-{backend,worker,postgres,redis,
-   minio}-1`) from earlier in the session, now orphaned since
-   `docker-compose.yml` was deleted. `docker compose down` won't work
-   without the compose file; they'd need `docker stop`/`docker rm` by name,
-   or the user can recreate a minimal compose file just to tear them down.
-   Not touched in this session per the "don't take destructive action
-   without being asked" safety guideline — flagging for the user/next
-   session to clean up manually.
-4. **`requirements.txt` has no automated sync with `pyproject.toml`** — if
-   a dependency is added/changed in one, it must be manually mirrored in
-   the other, or Vercel deployments will use stale/wrong dependencies.
-5. **No real Supabase or Vercel testing performed** — everything Supabase/
-   Vercel-shaped (storage client, vercel.json, requirements.txt,
-   api/index.py) was written correctly per each platform's documented
-   conventions and verified by code inspection + the `supabase-py` package's
-   actual installed API surface, but never exercised against a live
-   Supabase project or an actual Vercel deployment.
-6. **`app/db/session.py` has a dead `get_session()` function** — duplicated
+1. **Deployment blocker candidate — OCR on Vercel.** `pytesseract` requires
+   the system `tesseract-ocr` binary, which cannot be installed on Vercel's
+   Python serverless runtime. OCR-dependent resume uploads will fail
+   parsing (gracefully — `status=failed`, not a crash) in the current
+   deployment plan. **User-accepted risk, not a bug to silently fix** — see
+   decision #23.
+2. **Deployment blocker candidate — function size.** Even after pinning
+   CPU-only torch, the combined bundle (`torch` + `transformers` +
+   `sentence-transformers` + `pymupdf` + `pillow` + `numpy`) may still
+   exceed Vercel's serverless function size limit. Unverified until a real
+   deployment is attempted — no confirmed measurement exists.
+3. **Never tested against real Supabase or real Vercel.** All verification
+   to date is against a local Docker Postgres container (standing in for
+   Supabase) and the hermetic SQLite-based pytest suite. The pgbouncer
+   compatibility fix (decision #25) is itself unverified against a real
+   Supabase pooler — it is a well-documented pattern applied defensively,
+   not something observed failing and then fixed in this project.
+4. **HTTP-level (live uvicorn) verification of the synchronous flow** was
+   started in an earlier session but never completed (interrupted before
+   the server was started). The 52 hermetic integration tests do exercise
+   the full ASGI request path, just against SQLite, not Postgres — so this
+   gap is low-risk but not zero-risk.
+5. **Stale Docker containers may exist on the original development
+   machine** (`airesumeintelligenceplatform-{backend,worker,postgres,redis,
+   minio}-1`), orphaned since `docker-compose.yml` was deleted. Not
+   touched, per the project's "don't take destructive action without being
+   asked" norm — this may or may not be relevant depending on what machine
+   you are now running on.
+6. **`backend/requirements.txt` has no automated sync with
+   `pyproject.toml`.** Manual diffing required whenever a dependency
+   changes. One deliberate, documented divergence already exists (the
+   torch CPU pin — decision #24); do not "fix" that divergence by removing
+   it.
+7. **`app/db/session.py` has a dead `get_session()` function**, duplicated
    by `app/api/deps.py::get_db`, unused anywhere, pre-existing since M0.
-   Noted but not cleaned up (out of scope for the pivot).
-7. **No frontend UI for M2–M4 features** — resumes, jobs, search, and match
-   are fully functional via the API but have zero corresponding UI. If a
-   portfolio demo needs to be *seen* working (not just curl'd), frontend
-   work is required.
-8. **In-memory rate limiting doesn't persist across serverless cold
-   starts/instances** — acceptable and documented for a demo, but not a
-   "real" rate limit on Vercel (each function invocation may be a fresh
-   process). No Redis-backed alternative exists anymore by design.
-9. **`EMBEDDING_DIMENSION` is a manually-maintained config value**, not
-   auto-detected from the model — changing `EMBEDDING_MODEL` without also
-   updating `EMBEDDING_DIMENSION` (and writing a new migration, per the
-   "never mix vector spaces" principle) will silently produce wrong-shaped
-   vectors or errors.
-10. **Sentence-transformers/torch Vercel function-size risk** — documented
-    in the README as a known, unresolved risk with a suggested mitigation
-    (swap the Embedder implementation), not a guaranteed-working deployment
-    path. Should be validated empirically once a real Vercel account is
-    available.
+   Low-priority cleanup, explicitly out of scope unless asked.
+8. **No frontend UI for M2–M4 features.** Resumes, jobs, search, and match
+   are fully functional via the API but have zero corresponding frontend
+   UI — only auth/dashboard pages exist. `frontend/src/lib/api/client.ts`
+   has no functions for these endpoints yet.
+9. **In-memory rate limiting doesn't persist across serverless cold
+   starts/instances** — acceptable and documented for a demo, not a "real"
+   rate limit in a multi-instance/serverless environment. No Redis-backed
+   alternative exists anymore by design (see decision #19).
+10. **`EMBEDDING_DIMENSION` is a manually-maintained config value**, not
+    auto-detected from the model. Changing `EMBEDDING_MODEL` without also
+    updating `EMBEDDING_DIMENSION` (and writing a new migration) will
+    silently produce wrong-shaped vectors or runtime errors.
+11. **Stray root-level `package-lock.json`** — untracked, empty, almost
+    certainly accidental (see "Current Git Status"). Should not be
+    committed; consider deleting it or asking the user whether to remove
+    it.
+12. **`backend/.env.example` does not yet mirror the
+    `COOKIE_SAMESITE`/`COOKIE_SECURE` production guidance** that now lives
+    in `README.md` — a reader who only looks at the `.env.example` template
+    (rather than the deployment section of the README) could miss this.
+    Not yet fixed; flagged here as a small documentation gap.
 
-### Intentionally simplified (not bugs — deliberate scope decisions)
+### Intentionally simplified (not bugs — deliberate scope decisions, see "Project Goal" and "Important Decisions")
 - No Model Registry, Feature Store, Prompt Registry, Evaluation Framework,
-  RAG-pipeline infra, or Observability DB table (see §13 item 12).
-- No LLM-based structured extraction (only regex/dictionary heuristics) —
-  deferred since the beginning (M2) to avoid writing Mock-provider garbage
-  into real records.
+  RAG-pipeline infra, or Observability DB table.
+- No LLM-based structured extraction (regex/dictionary only).
 - No job-skills structured table; job skills/years derived on the fly.
 - `MatchResult` has no batch-run tracking.
-- No "join an existing organization" invite flow — every registration
-  creates a brand-new org.
+- No "join an existing organization" invite flow.
 - No background jobs of any kind (the entire point of the pivot).
 
 ---
 
-## 15. Deployment Status
+# Recommended Next Steps
 
-**Nothing has been deployed.** This project has only ever run:
-1. Locally, against a Docker-hosted Postgres+pgvector container (standing
-   in for Supabase during development/verification) and, briefly, a
-   Docker-hosted MinIO container (before it was replaced by Supabase
-   Storage).
-2. Via hermetic pytest fixtures (SQLite, `FakeStorage`, `FakeEmbedder`,
-   Mock LLM).
+In priority order:
 
-**What's needed before a real deployment:**
-1. Commit the pivot work (see §16, #1).
-2. Create a real Supabase project (steps documented in README.md §1).
-3. Run `alembic upgrade head` against the real Supabase `DATABASE_URL` to
-   provision the schema.
-4. Create the `resumes` storage bucket in Supabase (private).
-5. Create two Vercel projects (backend root=`backend/`, frontend
-   root=`frontend/`) and set the environment variables listed in README.md
-   §2 / this document's §9.
-6. Deploy both. Verify `GET /health` and `GET /ready` on the deployed
-   backend, then walk through the manual curl examples in README.md §4
-   against the live URL.
-7. Watch the backend deployment's function size — if it fails due to the
-   `sentence-transformers`/`torch` size limit, that's the documented known
-   risk (§13 item 22, §14 item 10) — the mitigation path is swapping the
-   `Embedder` implementation for a hosted API behind the existing
-   interface, or investigating Vercel's larger-function-size options.
-
----
-
-## 16. Pending Tasks (priority order)
-
-1. **Commit the uncommitted pivot work.** This is the single most important
-   next action. Suggested commit message theme: "refactor: simplify
-   infrastructure for ML-portfolio deployment (remove Docker/Redis/ARQ/
-   MinIO, add Supabase + synchronous flow + Vercel config)". Review `git
-   status` and `git diff` carefully first — there are deletions,
-   modifications, and new files across ~25 files (see §18).
-2. **Clean up stale Docker containers** on the dev machine (ask the user,
-   don't do it unilaterally) — `airesumeintelligenceplatform-{backend,
-   worker,postgres,redis,minio}-1`. Note: the `postgres-1` container is
-   still useful for local Postgres+pgvector-based verification until a
-   real Supabase project exists, so consider keeping just that one running
-   (or note that any local Postgres+pgvector works equally well for
-   dev/testing — Supabase isn't required for local development, only for
-   the deployed/hosted version).
-3. **Complete the interrupted HTTP-level live verification** — start
-   `uvicorn app.main:app` pointed at the (still-running, or a fresh)
-   Postgres container with `EMBEDDING_PROVIDER=fake`,
-   `GENERATION_PROVIDER=mock`, and Supabase Storage env vars stubbed/faked
-   (or monkeypatched, as in the E2E scripts already written this session),
-   and drive the full `POST /api/v1/resumes` → `POST /api/v1/jobs` →
-   `POST /api/v1/search` → `POST /api/v1/match` flow via real HTTP
-   requests (not direct service calls) to close the loop on "the API
-   continues to work, only async behavior was removed." This is optional
-   given the strength of existing verification (52 passing integration
-   tests already exercise the full ASGI path on SQLite, service-layer
-   logic already verified on real Postgres) but would be the most
-   complete confirmation.
-4. **Verify `requirements.txt` is fully in sync with `pyproject.toml`**
-   before any real Vercel deployment attempt (do a line-by-line diff).
-5. **Attempt a real Supabase + Vercel deployment** if credentials become
-   available, to validate the (currently untested) deployment path,
-   especially the sentence-transformers function-size risk.
-6. **Consider frontend UI work** for resumes/jobs/search/match if the
-   portfolio needs a visual demo rather than an API-only one (currently NOT
-   started — significant scope if pursued).
-7. **Minor cleanup** (low priority, optional): remove the dead
-   `app/db/session.py::get_session()` function.
-8. **Consider adding a live Claude API smoke test** (optional) — the
-   Claude provider has never been exercised against the real Anthropic API
-   in this session (only Mock was used in all automated/live verification),
-   since no API key was available.
+1. **Do not commit anything until explicitly asked.** The three
+   deployment-fix files described in "Current Git Status" are ready to
+   commit whenever the user asks; stage them by explicit path, never with
+   `git add -A`/`git add .` (to avoid the stray root `package-lock.json`).
+2. **When asked to proceed with deployment**, follow the "Deployment steps
+   once a real Supabase/Vercel are available" checklist in the "Deployment"
+   section above, one step at a time, waiting for the user between steps
+   (this was an explicit process requirement from the user in this
+   project — deployment guidance should be interactive/incremental, not a
+   single info-dump).
+3. **After a real deployment attempt**, the two things most likely to need
+   attention are: (a) whether the backend function actually deploys within
+   Vercel's size limit (open issue #2 above — if it fails, raise the
+   Render/Fly.io alternative again rather than silently switching), and
+   (b) whether the `COOKIE_SAMESITE=none`/`COOKIE_SECURE=true`
+   configuration actually makes login/session-restore work end-to-end
+   across the two separate Vercel domains (this is a well-reasoned fix but
+   has not been observed working against real deployed URLs yet).
+4. **Verify the `statement_cache_size=0`/`NullPool` fix** against the real
+   Supabase transaction pooler once it's reachable — this was applied
+   defensively based on well-documented asyncpg+pgbouncer incompatibility,
+   not from an observed failure in this project, so real-world
+   confirmation is still worthwhile.
+5. **Consider frontend UI work** for resumes/jobs/search/match only if
+   explicitly requested — this is a substantial scope addition (currently
+   zero lines of frontend code touch these features) and is not implied by
+   "get the demo deployed."
+6. **Low-priority cleanup**, only if asked: remove the dead
+   `app/db/session.py::get_session()` function; delete or gitignore the
+   stray root `package-lock.json`; mirror the `COOKIE_SAMESITE`/
+   `COOKIE_SECURE` guidance into `backend/.env.example`.
+7. **Do not add a live Claude API smoke test, new ML features, or any
+   refactor** unless explicitly requested — the user's most recent
+   instruction was explicit: "Do NOT add any new features. Do NOT refactor
+   working code. Do NOT optimize architecture." This constraint should be
+   treated as still in force until the user says otherwise.
 
 ---
 
-## 17. Recommended Next Steps
+# Handoff Notes for GPT
 
-**Immediately, in this exact order:**
+## Things you should NOT change without being explicitly asked
+- **Do not migrate the backend off Vercel** (to Render, Fly.io, or
+  anywhere else), even though it was recommended and has known risks — the
+  user made an explicit, informed choice to stay on Vercel (decision #23).
+- **Do not "complete" the empty `app/ml/{registry,rag,eval,features,
+  explain}/` packages** — their emptiness is intentional (decision #12),
+  not unfinished work.
+- **Do not add LLM-based resume/job structured extraction** — deliberately
+  rejected since M2 to avoid writing Mock-provider placeholder text into
+  real records (Project Goal §3).
+- **Do not remove the CPU-only torch pin** in `requirements.txt`, and don't
+  "fix" its divergence from `pyproject.toml` by deleting it — it's a
+  deliberate, documented exception (decision #24).
+- **Do not change `cookie_samesite`/`cookie_secure` defaults in
+  `app/core/config.py`** — the *code* defaults (`strict`/`False`) are
+  correct for local dev; only the *deployed environment's variables*
+  should override them to `none`/`true`. Changing the code defaults would
+  break local dev's stricter, more secure posture for no benefit.
+- **Do not commit any changes without an explicit, fresh instruction to
+  commit** — this applies right now to the three uncommitted files listed
+  in "Current Git Status," and to any future work.
+- **Do not run `git add -A` or `git add .`** — always stage explicit file
+  paths, to avoid picking up the stray root `package-lock.json` or any
+  other accidental file.
+- **Do not add new features, refactor working code, or "optimize"
+  architecture** unless the user's current request explicitly calls for
+  it — the most recent standing instruction from the user was explicit
+  about this, in the context of the deployment phase, and should be
+  treated as the default posture until superseded.
 
-1. Run `git status` and `git diff --stat` in the repo root to see the full
-   uncommitted diff. Cross-reference against §18 of this document to
-   confirm nothing unexpected is present.
-2. Run the backend test suite one more time (`cd backend && pytest -q`,
-   plus `ruff check .`, `ruff format --check .`, `mypy app`) to reconfirm
-   green before committing — nothing should have changed since the last
-   run in this session (52 passed, all clean), but re-verify before
-   trusting it.
-3. Commit the pivot as one (or a small number of) well-described commit(s).
-   Suggested split: one commit for the infra removal + Supabase/Vercel
-   addition + synchronous flow (the bulk of the change), since it's all one
-   coherent architectural shift and splitting it further would leave
-   intermediate commits in a broken state.
-4. Optionally, complete the interrupted HTTP-level live-server verification
-   (§16 item 3) for extra confidence — not strictly required given the
-   existing test coverage, but cheap and valuable.
-5. Decide (ask the user if unclear) whether frontend UI work for the
-   ML features is in scope for "done," or whether an API-only backend with
-   strong test coverage and a clear README satisfies the portfolio goal.
-6. If/when real Supabase and Vercel accounts are available, perform an
-   actual deployment following README.md's steps exactly, and treat any
-   friction encountered (especially around the sentence-transformers
-   function size) as real findings to document/fix.
+## Things you should verify before making changes
+- **Before touching `app/db/session.py`**, re-confirm (e.g. via
+  `grep`/reading `tests/conftest.py`) that tests still override `get_db`
+  directly rather than calling `get_engine()` — this was true at the time
+  of writing and is what made the pgbouncer fix safe to apply without
+  breaking any test, but re-verify if conftest.py has changed since.
+- **Before touching anything in `requirements.txt` or `pyproject.toml`**,
+  diff them line-by-line first — they are supposed to be in sync except for
+  the one documented torch-pin exception; an unexplained divergence
+  anywhere else is a bug to flag, not silently accept or silently fix.
+- **Before assuming Vercel's Python runtime behaves any particular way**
+  (size limits, timeout limits, system package availability), remember that
+  none of this has been empirically confirmed in this project yet — the
+  audit findings in "Deployment" are based on general knowledge of Vercel's
+  documented constraints and on recovering the project's own pre-pivot
+  Dockerfile as evidence of the OCR dependency, not on an actual failed/
+  successful deployment. Treat any further claims about Vercel's exact
+  limits with the same caution, and prefer verifying empirically once a
+  real deployment is possible.
+- **Before editing any Alembic migration file that has already been
+  applied** anywhere (including the local Docker Postgres verification
+  environment), remember migrations are meant to be additive/forward-only
+  in a real deployment — don't edit historical migrations in place once a
+  real Supabase project has run them; write a new migration instead.
+- **Before changing anything under `app/ml/`**, re-check whether the
+  change is "new ML feature" (out of scope right now, per the user's
+  standing instruction) versus "deployment-only fix" (in scope). The
+  `EmbeddingVector`/dialect-aware search code, in particular, looks like ML
+  code but is actually deployment/infra plumbing.
+
+## Things that were intentionally simplified (do not treat as bugs to fix)
+See "Project Goal" §1–8, "Important Decisions" #12–14, and "Known Issues"
+final section — in summary: no Model Registry/Feature Store/Prompt
+Registry/Eval Framework/RAG infra, no LLM-based extraction, no job-skills
+table, single-table `MatchResult`, no org-invite flow, no background jobs.
+
+## Coding conventions observed in this repo
+- **No comments explaining *what* code does** — identifiers are named
+  clearly enough. Comments (which do exist throughout this codebase) are
+  reserved for *why* — a non-obvious constraint, a workaround for a
+  specific bug, a design rationale that isn't visible from the code alone.
+  Follow this convention in any new code.
+- **Lazy singletons** for anything expensive or environment-dependent
+  (`get_settings()`, `get_engine()`, `get_embedder()`,
+  `get_generation_engine()`) — never do expensive/environment-dependent
+  work at module import time.
+- **Provider abstractions via `Protocol` + a registry dict + a lazy
+  singleton accessor** is the established pattern for anything that needs
+  a swappable implementation (see `ml/embedder/`, `ml/generation/`) — follow
+  this pattern if adding another swappable provider.
+- **Org-scoping is enforced at the repository layer**
+  (`OrgScopedRepository`), not ad-hoc in services/routers — any new
+  data-access code touching org-scoped tables should go through/extend this
+  pattern, not bypass it.
+- **RFC 9457 `problem+json` for all errors**, `{data, meta: {trace_id}}`
+  envelope for all success responses — any new endpoint must follow this.
+- **Strict typing**: `mypy --strict` is enforced in CI; any new code must
+  pass it cleanly.
+- **`ruff` (lint + format)** is enforced in CI; run `ruff check .` and
+  `ruff format --check .` before considering backend work done.
+
+## Repository conventions
+- `backend/pyproject.toml` is the single source of truth for backend
+  dependencies and tool config; `backend/requirements.txt` is a
+  Vercel-specific derived artifact that must be manually kept in sync
+  (with the one documented exception).
+- Alembic migrations are the *only* source of truth for schema — there are
+  no hand-written SQL files anywhere in the project. New schema changes
+  must be new Alembic revisions.
+- Tests never run Alembic migrations — they build schema via
+  `Base.metadata.create_all` against in-memory SQLite. This means SQLite-
+  incompatible schema features (like `pgvector.sqlalchemy.Vector` used
+  directly, as opposed to through `EmbeddingVector`) must never be used
+  directly in `app/models/` — always go through the dialect-aware
+  `EmbeddingVector` type if the column needs to exist in both a migration
+  and a hermetic test.
+
+## Testing workflow
+```bash
+cd backend
+pip install ".[dev]"          # or use an existing venv, e.g. .venv-verify
+                                # if present in the environment
+ruff check .
+ruff format --check .
+mypy app
+pytest -q
+```
+All four must be clean/passing before considering any backend change done.
+Current baseline (as of this document): 52 tests passing, ruff clean, mypy
+clean across 92 source files.
+
+```bash
+cd frontend
+npm install
+npm run lint
+npm run build   # or the project's equivalent typecheck/build command
+```
+
+## Commit workflow
+- **Never commit without an explicit, fresh instruction to do so.**
+- When committing, stage explicit file paths (never `git add -A`/`git add
+  .`), review `git status`/`git diff` first, and never include the stray
+  root `package-lock.json`.
+- Prefer creating new commits over amending existing ones, per the
+  project's general git safety norms.
+- Recent commit message style (see `git log`): short, present/imperative-
+  tense summary line (`refactor: ...`, `feat: ...`, `chore: ...`) followed
+  by a blank line and a longer explanatory body covering the *why*, not
+  just the *what*. Follow this style for consistency.
 
 ---
 
-## 18. Modified Files
+# Final Context
 
-### Committed (in `06d61ae` and earlier — stable, no further action needed unless bugs are found)
-All M0–M4 files as described in §3. Not re-listed here in full; see §3 per-milestone file lists and the git log (`98bc212`, `b0eca99`, `708f985`, `021eee4`, `524532d`, `06d61ae`).
+**What this is:** a fully-functional, well-tested ML/NLP portfolio project
+(FastAPI + SQLAlchemy + Alembic + Supabase Postgres/pgvector/Storage +
+Sentence-Transformers + optional real Claude LLM), demonstrating resume
+parsing, OCR, embeddings, semantic search, and hybrid AI matching, wrapped
+in a minimal Next.js frontend that currently only covers auth/dashboard (no
+UI yet for the ML features themselves — API only).
 
-### ⚠️ UNCOMMITTED — the pivot (review and commit these)
+**What stage it's at:** all feature work (M0–M4) is done and committed
+(`8836a82` is the latest commit — this includes the full infrastructure
+pivot to Supabase+Vercel+synchronous processing). A pre-deployment audit
+has just been completed. Three small, verified, deployment-only bug fixes
+(pgbouncer/asyncpg compatibility in `session.py`, a CPU-only torch pin in
+`requirements.txt`, and corrected/expanded deployment documentation in
+`README.md`) are sitting **uncommitted** in the working tree, awaiting the
+user's go-ahead to commit. **No live deployment has been attempted yet.**
 
-**Deleted:**
-- `docker-compose.yml`
-- `docker-compose.override.yml`
-- `backend/Dockerfile`
-- `backend/.dockerignore`
-- `frontend/Dockerfile`
-- `frontend/.dockerignore`
-- `docker/` (directory, including `docker/postgres/init.sql`)
-- `backend/app/workers/` (directory: `__init__.py`, `main.py`, `tasks/__init__.py`, `tasks/resume.py`)
-- `backend/app/core/queue.py`
+**What's decided and should not be re-litigated:** backend stays on Vercel
+despite documented OCR-breaks-in-production and function-size risks — this
+was an explicit, informed user choice, not an oversight. The project stays
+firmly scoped as a portfolio piece, not a production SaaS — do not add
+MLOps infrastructure (registries, feature stores, eval frameworks) or
+"harden" it toward production-readiness unless specifically asked; that
+would work against the project's actual goal.
 
-**Created:**
-- `backend/api/index.py` — Vercel ASGI entrypoint
-- `backend/vercel.json` — Vercel Python runtime routing config
-- `backend/requirements.txt` — Vercel-required dependency list (mirrors pyproject.toml)
-- `backend/.vercelignore` — excludes tests/alembic/etc. from the deployed bundle
-- `PROJECT_HANDOFF.md` — this document
-
-**Modified:**
-- `backend/app/core/storage.py` — completely rewritten, MinIO → Supabase Storage (async `supabase-py` client)
-- `backend/app/core/config.py` — removed `redis_url`/`minio_*`, added `supabase_url`/`supabase_anon_key`/`supabase_service_role_key`/`supabase_storage_bucket`
-- `backend/app/api/health.py` — removed `ping_redis`, `/ready` checks database only
-- `backend/app/api/deps.py` — removed `get_queue`/`JobQueue` import and dependency function
-- `backend/app/api/v1/routers/resumes.py` — removed `queue` param, `202`→`200`, calls `upload_and_process` instead of `upload`
-- `backend/app/services/resume_service.py` — completely rewritten: merged the deleted worker task's parse/embed logic into a new synchronous `upload_and_process()` method (with `_parse_and_embed`/`_mark_failed` private helpers); includes the commit-before-parse bug fix (§14 #4)
-- `backend/app/repositories/resume.py` — removed unused `get_by_id_unscoped` method and its `select` import
-- `backend/app/core/rate_limit.py` — docstring update only (no functional change)
-- `backend/app/observability/trace.py` — docstring update, removed stale "arq worker jobs" mention
-- `backend/app/db/session.py` — docstring note added about Supabase transaction pooler for serverless
-- `backend/pyproject.toml` — removed `arq`, `redis`, `minio`; added `supabase>=2.10`
-- `backend/tests/conftest.py` — removed `InlineQueue` class and all arq/`resume_task` patching; `FakeStorage` retained; `get_embedder` now patched at `app.services.resume_service` and `app.services.job_service` import sites
-- `backend/tests/integration/test_readiness.py` — removed the Redis-down test case, renamed the remaining test
-- `backend/tests/integration/test_resumes.py` — `202`→`200` assertions, removed all `api.queue`/enqueued-job assertions
-- `frontend/next.config.ts` — removed `output: "standalone"`
-- `README.md` — complete rewrite: new architecture diagram, Supabase setup steps, Vercel deployment steps (backend + frontend as separate projects), full environment variable reference table, curl usage examples, updated stack table and repo layout
-- `.env.example` (root) — complete rewrite: Supabase vars instead of Docker Postgres/Redis/MinIO vars
-- `backend/.env.example` — complete rewrite: same Supabase vars, backend-focused
-- `docs/ARCHITECTURE.md` — added a prominent "⚠️ Superseded" banner at the top pointing to README.md; the remaining 700+ lines of the original enterprise-SaaS design document are UNCHANGED (kept as historical record, not deleted or rewritten)
-
-**Not modified but worth knowing about (bug fixes committed earlier in the session, already in `06d61ae`):**
-- `backend/alembic/versions/304ea7613462_identity_and_auth.py` — timezone fix in `sa.column()` helpers (bug #3 in §14)
-- `backend/alembic/versions/d59c71842e29_resumes_candidates_skills.py` — same timezone fix
-- `backend/app/repositories/resume_embedding.py` — `return_type=Float` fix (bug #2 in §14)
-- `backend/app/services/resume_service.py` — the `id=uuid.uuid4()` fix (bug #1 in §14) predates the pivot's rewrite of this same file, but the fix is preserved in the pivot's new version too
-
----
-
-## 19. Executive Summary
-
-**Talent Intelligence Platform** is an ML/NLP portfolio project demonstrating
-resume parsing, OCR, Sentence-Transformer embeddings, pgvector semantic
-search, and LLM-grounded AI resume/job matching, built with FastAPI +
-SQLAlchemy + Alembic on the backend and Next.js on the frontend. It went
-through five feature milestones (M0 bootstrap, M1 identity/auth, M2 resume
-ingestion/parsing, M3 semantic search, M4 AI matching — all committed to git
-across 6 commits) and then a major, currently **uncommitted**, architecture
-pivot: the user redefined the project's purpose from "production SaaS" to
-"trivially-deployable GitHub portfolio piece," which triggered removing all
-infrastructure that existed solely to support asynchronous processing
-(Docker Compose, Redis, ARQ background workers, MinIO object storage) and
-replacing it with Supabase (Postgres+pgvector, Storage) and Vercel (frontend
-+ backend Python runtime hosting). The resume upload pipeline — text
-extraction, OCR fallback, structured/skill extraction, embedding generation,
-persistence — now runs entirely synchronously inside a single HTTP request,
-with no queue or worker process. All ML functionality was preserved
-end-to-end; only transport/hosting infrastructure was simplified.
-
-The codebase is a clean modular monolith: `api/` (FastAPI routers + Pydantic
-schemas + dependencies) → `services/` (use-case orchestration) →
-`repositories/` (org-scoped data access) → `models/` (SQLAlchemy ORM),
-plus an `ml/` package holding swappable abstractions for parsing, embedding
-(Sentence-Transformers `all-MiniLM-L6-v2`, with a deterministic offline
-`FakeEmbedder` for tests), and LLM generation (a provider-agnostic
-`GenerationEngine` with a zero-config `Mock` provider and a real `Claude`
-provider). Authentication is JWT-access + rotating-refresh-cookie with
-reuse/theft detection, backed by RBAC (10 permissions, 2 roles: admin,
-recruiter). The database has 18 tables across 4 Alembic migrations,
-including native pgvector `vector(384)` columns with HNSW indexes on
-`resume_embeddings` and `job_embeddings`, plus a `match_results` table
-storing a transparent weighted match score
-(`0.5·semantic + 0.3·skill_overlap + 0.2·experience_alignment`) with an
-LLM-generated explanation that is strictly grounded in pre-computed facts
-(the LLM narrates, never invents).
-
-During this session, extensive live verification was performed against a
-real Postgres+pgvector Docker container (standing in for Supabase, which
-was never actually available/tested), uncovering and fixing four real bugs
-that hermetic SQLite-only tests had missed: a storage-key collision from
-reading an ORM-default UUID before flush, a pgvector query decoding a
-scalar as a vector due to a missing `return_type=Float`, timezone-naive
-columns in two migrations' seed-data bulk-insert helpers causing asyncpg
-errors, and — most critically, found while merging the async worker into
-the new synchronous flow — a rollback-wipes-the-resume-row bug fixed by
-committing a "parsing" checkpoint before attempting the risky parse/embed
-work. The full synchronous pipeline (register → upload/parse/embed →
-idempotent re-upload → job creation → semantic search ranking → AI match
-scoring) was verified correct against real Postgres, with hand-checked
-score math. The automated test suite sits at 52 passing tests (unit +
-integration, fully hermetic via `FakeStorage`/`FakeEmbedder`/Mock LLM on
-SQLite), `ruff` and `mypy --strict` both clean across 92 backend source
-files.
-
-**The single most important fact for whoever picks this up next: the
-entire infrastructure-pivot (everything described as "the pivot" throughout
-this document) is sitting UNCOMMITTED in the git working tree.** The last
-commit (`06d61ae`) is on the old Docker/Redis/ARQ/MinIO architecture. Before
-any further feature work, the pivot must be reviewed (`git status`/`git
-diff`) and committed. After that, the highest-value remaining work is:
-optionally completing one interrupted HTTP-level live-server check (low
-risk, already well-covered by existing tests); keeping `backend/
-requirements.txt` in sync with `backend/pyproject.toml` by hand going
-forward; and, when real Supabase/Vercel credentials become available,
-performing an actual first deployment to validate the (currently
-code-reviewed but never live-tested) Vercel Python runtime configuration —
-paying particular attention to the documented risk that
-`sentence-transformers`/`torch` may exceed Vercel's serverless function
-size limit. No frontend UI exists yet for the resume/job/search/match
-features (only auth pages) — whether that's in scope depends on whether the
-portfolio needs a visual demo or an API-only backend with strong tests and
-documentation is sufficient.
+**What to do next, if not told otherwise:** wait for explicit instructions.
+If asked to deploy, follow the "Deployment steps once a real Supabase/Vercel
+are available" checklist one step at a time, waiting for the user between
+each step. If asked to commit, stage exactly the three modified files
+listed under "Current Git Status" by explicit path. If asked anything about
+frontend UI for resumes/jobs/search/match, be aware that literally zero
+frontend code exists for these yet (`frontend/src/lib/api/client.ts` would
+need new functions added, following its existing `request<T>()` pattern) —
+confirm scope before starting, since it's a substantial addition, not a
+small fix.
