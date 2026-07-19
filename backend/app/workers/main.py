@@ -2,9 +2,8 @@
 
 Run with:  arq app.workers.main.WorkerSettings
 
-M0 exposes a single `health_check` task and startup/shutdown hooks. The
-Redis connection is derived from settings so the worker and API share one
-broker.
+The Redis connection is derived from settings so the worker and API share
+one broker.
 """
 
 from __future__ import annotations
@@ -15,6 +14,7 @@ from arq.connections import RedisSettings
 
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
+from app.workers.tasks.resume import parse_resume
 
 logger = get_logger(__name__)
 
@@ -38,7 +38,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """arq configuration object (attributes read by the arq CLI)."""
 
-    functions = [health_check]
+    functions = [health_check, parse_resume]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)

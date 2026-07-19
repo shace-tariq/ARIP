@@ -48,6 +48,24 @@ class ConflictError(AppError):
     code = "conflict"
 
 
+class NotFoundError(AppError):
+    status_code = 404
+    title = "Not Found"
+    code = "not_found"
+
+
+class UnsupportedMediaTypeError(AppError):
+    status_code = 415
+    title = "Unsupported Media Type"
+    code = "unsupported_media_type"
+
+
+class PayloadTooLargeError(AppError):
+    status_code = 413
+    title = "Payload Too Large"
+    code = "payload_too_large"
+
+
 def _problem(request: Request, status: int, title: str, code: str, detail: str) -> JSONResponse:
     return JSONResponse(
         status_code=status,

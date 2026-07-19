@@ -2,11 +2,12 @@
 
 AI-powered candidate matching, ranking, and recruiter intelligence.
 
-> **Status: M0 — walking skeleton.** Infrastructure, service scaffolding,
-> and the end-to-end request path are in place. Business logic (auth,
-> parsing, embeddings, ranking, AI features) arrives in later milestones.
-> See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full design and
-> milestone plan.
+> **Status: M2 — ingestion & parsing.** Infrastructure (M0), identity &
+> authentication (M1), and resume upload/parsing (M2) are in place: upload a
+> resume, it's parsed (PDF/DOCX/TXT/image, OCR fallback) into a structured
+> candidate with matched skills. Embeddings, ranking, and AI features arrive
+> in later milestones. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for
+> the full design and milestone plan.
 
 ## Stack
 
@@ -60,7 +61,10 @@ The frontend home page renders the backend health payload — if it shows
 ## Local development without Docker
 
 You still need Postgres, Redis, and MinIO running (the compose file is the
-easy way to get those). Then:
+easy way to get those), plus the `tesseract-ocr` binary installed locally
+for OCR fallback (§9) — e.g. `apt install tesseract-ocr` / `brew install
+tesseract` / the [Windows installer](https://github.com/UB-Mannheim/tesseract/wiki).
+Then:
 
 ### Backend
 

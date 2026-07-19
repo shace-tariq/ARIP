@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     minio_access_key: str = Field(default="minioadmin")
     minio_secret_key: str = Field(default="minioadmin")
     minio_bucket: str = Field(default="tip-uploads")
+    minio_secure: bool = Field(default=False)  # True if MinIO is behind TLS
+
+    # ---- Resume ingestion (§9, M2) ----
+    max_upload_size_mb: int = Field(default=10)
+    ocr_min_chars_per_page: int = Field(default=20)  # below this, trigger OCR fallback
 
     # ---- Generation Engine (§21). M0 implements only "mock". ----
     generation_provider: str = Field(default="mock")

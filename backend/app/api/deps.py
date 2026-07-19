@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AuthenticationError, PermissionDeniedError
+from app.core.queue import JobQueue, get_arq_pool
 from app.core.security import TokenError, decode_access_token
 from app.db.session import get_sessionmaker
 from app.ml.generation import GenerationEngine, build_engine
@@ -35,6 +36,11 @@ async def get_db() -> AsyncIterator[AsyncSession]:
 def get_generation_engine() -> GenerationEngine:
     """Process-wide GenerationEngine (built from settings)."""
     return build_engine()
+
+
+async def get_queue() -> JobQueue:
+    """arq job queue, overridden with a fake in hermetic tests."""
+    return await get_arq_pool()
 
 
 def get_client_context(request: Request) -> ClientContext:
