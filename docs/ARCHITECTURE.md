@@ -9,6 +9,18 @@
 
 > **Revision 0.2 — design-review additions.** This revision keeps the modular-monolith + async-worker foundation unchanged and layers in eight capabilities identified in review: a provider-agnostic **Generation Engine** (§21), a **Model Registry** (§22), a **Feature Store** (§23), an explicit **RAG pipeline** (§24), an **AI Hiring Copilot** (§25), first-class **Prompt Versioning** (§26), an **Evaluation Framework** (§27), and an **Observability layer** (§28). Existing sections (§2 component diagram, §3 folders, §6 schema, §8 ML pipeline, §12 LLM flow, §16 endpoints, Appendix A) were updated in place to integrate these; the rest stand as written.
 
+> **⚠️ Superseded by a later pivot — see [README.md](../README.md) for the current architecture.**
+> This document captures the original enterprise-SaaS design exploration (Docker Compose, Redis,
+> arq background workers, MinIO, multi-tenant RBAC at production scale). The project's goal later
+> changed to an ML-portfolio demonstration: the deployment target is now **Vercel + Supabase**,
+> infrastructure-only components (job queue, cache, self-hosted object storage) were removed, and
+> the resume upload → parse → embed pipeline runs **synchronously in one request** instead of via
+> a background worker. The ML/NLP substance described here — embeddings, pgvector search, hybrid
+> ranking, LLM-grounded explanations — is unchanged and fully implemented; only the transport and
+> hosting infrastructure simplified. Kept for its record of the trade-off reasoning and as a
+> portfolio artifact showing the design evolution from "designed for scale" to "simplified for a
+> focused demo."
+
 ---
 
 ## 0. Product framing (why the architecture looks the way it does)

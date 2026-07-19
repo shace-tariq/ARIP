@@ -1,4 +1,9 @@
-"""Resume upload + status endpoints (§9, §16)."""
+"""Resume upload + status endpoints (§9, §16).
+
+Upload is synchronous end-to-end (§9 portfolio-scope simplification): by
+the time this handler returns, the resume has been parsed, embedded, and
+the candidate record created — no background worker or job queue.
+"""
 
 from __future__ import annotations
 
@@ -7,11 +12,10 @@ import uuid
 from fastapi import APIRouter, Depends, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db, get_queue, require_permissions
+from app.api.deps import get_db, require_permissions
 from app.api.v1.schemas.envelope import Envelope, envelope
 from app.api.v1.schemas.resume import ResumeResponse
 from app.core.errors import NotFoundError
-from app.core.queue import JobQueue
 from app.models.resume import Resume
 from app.models.user import User
 from app.repositories.candidate import CandidateRepository
@@ -37,29 +41,19 @@ async def _resume_response(session: AsyncSession, resume: Resume) -> ResumeRespo
     )
 
 
-@router.post(
-    "",
-    response_model=Envelope[ResumeResponse],
-    status_code=status.HTTP_202_ACCEPTED,
-)
+@router.post("", response_model=Envelope[ResumeResponse], status_code=status.HTTP_200_OK)
 async def upload_resume(
     file: UploadFile,
     session: AsyncSession = Depends(get_db),
-    queue: JobQueue = Depends(get_queue),
     current_user: User = Depends(_require_write),
 ) -> Envelope[ResumeResponse]:
     data = await file.read()
-    result = await ResumeService(session).upload(
+    result = await ResumeService(session).upload_and_process(
         org_id=current_user.org_id,
         uploaded_by=current_user.id,
         filename=file.filename or "upload",
         data=data,
     )
-    if result.is_new:
-        await queue.enqueue_job("parse_resume", str(result.resume.id))
-        # The queue may have run the job inline (tests) or asynchronously
-        # (production); refresh so the response reflects whatever committed.
-        await session.refresh(result.resume)
     return envelope(await _resume_response(session, result.resume))
 
 

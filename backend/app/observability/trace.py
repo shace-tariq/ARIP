@@ -8,8 +8,8 @@ survives across service hops). The id is:
   * bound into structlog's contextvars so every log line carries it,
   * echoed back on the response as `X-Trace-ID`.
 
-Later milestones propagate this same id into arq worker jobs and the
-Generation Engine so a single recruiter action is traceable end-to-end.
+The Generation Engine and other subsystems can read the same id via
+`get_trace_id()` so a single request is traceable end-to-end in logs.
 """
 
 from __future__ import annotations

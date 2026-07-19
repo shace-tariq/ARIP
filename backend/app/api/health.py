@@ -4,14 +4,13 @@ Mounted at the app root (unversioned) so orchestration/load balancers have
 stable probe URLs independent of API versioning.
 
     * /health — liveness: the process is up. No external checks.
-    * /ready  — readiness: actively probes the database and Redis; returns
-                503 if any dependency is unavailable so traffic is not routed
-                to an instance that cannot serve requests.
+    * /ready  — readiness: actively probes the database (Supabase Postgres);
+                returns 503 if unavailable so traffic is not routed to an
+                instance that cannot serve requests.
 """
 
 from __future__ import annotations
 
-import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -61,27 +60,12 @@ async def check_database(session: AsyncSession) -> str:
         return "error"
 
 
-async def ping_redis() -> str:
-    client = aioredis.from_url(get_settings().redis_url)  # type: ignore[no-untyped-call]
-    try:
-        await client.ping()
-        return "ok"
-    except Exception as exc:  # noqa: BLE001 - readiness must not raise
-        logger.warning("readiness.redis_error", error=str(exc))
-        return "error"
-    finally:
-        await client.aclose()
-
-
 @router.get("/ready", response_model=ReadyResponse, summary="Readiness probe")
 async def ready(
     response: Response,
     session: AsyncSession = Depends(get_db),
 ) -> ReadyResponse:
-    checks = {
-        "database": await check_database(session),
-        "redis": await ping_redis(),
-    }
+    checks = {"database": await check_database(session)}
     healthy = all(v == "ok" for v in checks.values())
     if not healthy:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

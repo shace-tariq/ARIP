@@ -4,6 +4,12 @@ The engine is created lazily on first use, so importing this module (and the
 app) never opens a connection or eagerly imports the DB driver. This keeps
 startup resilient and lets tests swap in a different engine without the
 production driver being present.
+
+On Vercel's Python runtime, point `DATABASE_URL` at Supabase's **Transaction
+pooler** connection string (port 6543, pgbouncer) rather than the direct
+Postgres port (5432) — each function invocation may be a fresh process, and
+the pooler avoids exhausting Postgres's connection limit under serverless
+concurrency.
 """
 
 from __future__ import annotations

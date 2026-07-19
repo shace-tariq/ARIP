@@ -1,8 +1,8 @@
 """Integration tests for resume upload, status, and candidate creation (§9, §16).
 
-Uses the `api` fixture's InlineQueue/FakeStorage so the worker task runs
-synchronously within the request — no Redis or MinIO required, but the real
-extraction + structured-extraction + persistence pipeline executes.
+Uses the `api` fixture's FakeStorage/FakeEmbedder so the full extraction ->
+structured-extraction -> embedding -> persistence pipeline runs for real,
+synchronously, within the request — no Supabase required.
 """
 
 from __future__ import annotations
@@ -52,11 +52,10 @@ async def test_upload_resume_parses_and_creates_candidate(api: AsyncClient) -> N
         files={"file": ("resume.txt", _RESUME_TEXT.encode(), "text/plain")},
     )
 
-    assert resp.status_code == 202
+    assert resp.status_code == 200
     body = resp.json()["data"]
     assert body["status"] == "parsed"
     assert body["candidate_id"] is not None
-    assert api.queue.enqueued[0][0] == "parse_resume"  # type: ignore[attr-defined]
 
     candidate_resp = await api.get(
         f"/api/v1/candidates/{body['candidate_id']}", headers=_auth_headers(token)
@@ -142,6 +141,4 @@ async def test_reuploading_identical_file_is_idempotent(api: AsyncClient) -> Non
     )
 
     assert first.json()["data"]["id"] == second.json()["data"]["id"]
-    # Only the first upload enqueues a parse job.
-    parse_jobs = [j for j in api.queue.enqueued if j[0] == "parse_resume"]  # type: ignore[attr-defined]
-    assert len(parse_jobs) == 1
+    assert first.json()["data"]["status"] == second.json()["data"]["status"] == "parsed"

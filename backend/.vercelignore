@@ -1,0 +1,12 @@
+# Not needed at runtime by the deployed API function — trims the bundle.
+tests/
+alembic/
+datasets/
+prompts/
+.venv/
+.venv-verify/
+*.db
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/

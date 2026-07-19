@@ -2,14 +2,13 @@
 
 Auth/DB tests run against an in-memory SQLite database (StaticPool so the
 single connection — and therefore the schema and data — persists across
-sessions). The app's `get_db` dependency and the readiness Redis probe are
-overridden so tests are fully hermetic (no Postgres/Redis needed).
+sessions). The app's `get_db` dependency is overridden so tests are fully
+hermetic (no Supabase/Postgres needed).
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -20,9 +19,8 @@ from sqlalchemy.pool import StaticPool
 
 import app.models  # noqa: F401  (register models on Base.metadata)
 import app.services.job_service as job_service_module
-import app.workers.tasks.resume as resume_task
-from app.api import health
-from app.api.deps import get_db, get_queue
+import app.services.resume_service as resume_service_module
+from app.api.deps import get_db
 from app.core import storage
 from app.core.rate_limit import limiter
 from app.db.base import Base
@@ -48,8 +46,8 @@ _PERMISSION_CODES = [
 ]
 _RECRUITER_CODES = _PERMISSION_CODES[:-2]  # everything except users:manage / org:manage
 
-# Small skills fixture set for M2+ tests (independent of the migration's
-# production seed — tests build schema via create_all, not real migrations).
+# Small skills fixture set (independent of the migration's production seed —
+# tests build schema via create_all, not real migrations).
 _TEST_SKILLS: list[tuple[str, list[str], str]] = [
     ("Python", ["py"], "language"),
     ("SQL", [], "language"),
@@ -85,20 +83,8 @@ async def _seed_skills(session_maker: async_sessionmaker) -> None:
         await session.commit()
 
 
-class InlineQueue:
-    """Fake job queue: runs `parse_resume` inline instead of via arq/Redis."""
-
-    def __init__(self) -> None:
-        self.enqueued: list[tuple[str, tuple[Any, ...]]] = []
-
-    async def enqueue_job(self, function: str, *args: Any, **kwargs: Any) -> None:
-        self.enqueued.append((function, args))
-        if function == "parse_resume":
-            await resume_task.parse_resume({}, *args)
-
-
 class FakeStorage:
-    """In-memory object store standing in for MinIO in tests."""
+    """In-memory object store standing in for Supabase Storage in tests."""
 
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
@@ -121,11 +107,12 @@ def client() -> Iterator[TestClient]:
 
 @pytest_asyncio.fixture
 async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
-    """Async client backed by a seeded in-memory DB, Redis probe stubbed ok.
+    """Async client backed by a seeded in-memory DB.
 
-    The job queue and object storage are faked so upload -> parse -> candidate
-    runs fully in-process (see `InlineQueue`, `FakeStorage`) without Redis or
-    MinIO — the worker task itself executes, giving true pipeline coverage.
+    Object storage and the embedder are faked (see `FakeStorage`,
+    `FakeEmbedder`) so upload -> parse -> embed -> candidate runs fully
+    in-process, synchronously, exactly as it does in production — no
+    Supabase or real model download required.
     """
     engine = create_async_engine(
         "sqlite+aiosqlite://",
@@ -139,18 +126,14 @@ async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
     await _seed_rbac(session_maker)
     await _seed_skills(session_maker)
 
-    # The worker task resolves its own session via get_sessionmaker(); point
-    # it at the same in-memory engine used by the API's overridden get_db.
-    monkeypatch.setattr(resume_task, "get_sessionmaker", lambda: session_maker)
-
     fake_storage = FakeStorage()
     monkeypatch.setattr(storage, "put_bytes", fake_storage.put_bytes)
     monkeypatch.setattr(storage, "get_bytes", fake_storage.get_bytes)
 
     # Deterministic, offline embedder (§8 mirror of the Mock generation
-    # provider) — patched at each import site, same pattern as get_sessionmaker.
+    # provider) — patched at each import site that resolved it directly.
     fake_embedder = FakeEmbedder(dimension=384)
-    monkeypatch.setattr(resume_task, "get_embedder", lambda: fake_embedder)
+    monkeypatch.setattr(resume_service_module, "get_embedder", lambda: fake_embedder)
     monkeypatch.setattr(job_service_module, "get_embedder", lambda: fake_embedder)
 
     app = create_app()
@@ -161,21 +144,8 @@ async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
 
     app.dependency_overrides[get_db] = _override_db
 
-    queue = InlineQueue()
-
-    async def _override_queue() -> Any:
-        return queue
-
-    app.dependency_overrides[get_queue] = _override_queue
-
-    async def _ok() -> str:
-        return "ok"
-
-    health.ping_redis = _ok  # type: ignore[assignment]
-
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as http_client:
-        http_client.queue = queue  # type: ignore[attr-defined]  # exposed for test assertions
         yield http_client
 
     await engine.dispose()

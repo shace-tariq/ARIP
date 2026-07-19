@@ -25,17 +25,18 @@ class Settings(BaseSettings):
     environment: str = Field(default="development")
     log_level: str = Field(default="INFO")
 
-    # ---- Infrastructure (defaults target docker-compose service names) ----
+    # ---- Database (Supabase Postgres + pgvector) ----
     database_url: str = Field(
         default="postgresql+asyncpg://tip:tip_dev_password@localhost:5432/tip"
     )
-    redis_url: str = Field(default="redis://localhost:6379/0")
 
-    minio_endpoint: str = Field(default="localhost:9000")
-    minio_access_key: str = Field(default="minioadmin")
-    minio_secret_key: str = Field(default="minioadmin")
-    minio_bucket: str = Field(default="tip-uploads")
-    minio_secure: bool = Field(default=False)  # True if MinIO is behind TLS
+    # ---- Supabase (storage + Postgres project) ----
+    supabase_url: str = Field(default="")
+    supabase_anon_key: str = Field(default="")
+    # Server-side storage operations use the service role key (bypasses
+    # RLS) — this is trusted backend code, never exposed to the browser.
+    supabase_service_role_key: str = Field(default="")
+    supabase_storage_bucket: str = Field(default="resumes")
 
     # ---- Resume ingestion (§9, M2) ----
     max_upload_size_mb: int = Field(default=10)
@@ -74,7 +75,8 @@ class Settings(BaseSettings):
     cookie_samesite: str = Field(default="strict")
 
     # ---- Rate limiting ----
-    # "memory://" for single-process/dev/tests; redis:// in production.
+    # In-process memory storage — adequate for a single-instance/serverless
+    # deployment (Vercel); resets per cold start.
     rate_limit_storage_uri: str = Field(default="memory://")
     rate_limit_auth: str = Field(default="10/minute")
 

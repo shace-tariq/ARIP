@@ -1,86 +1,67 @@
-"""Object storage client (§13) — MinIO / S3-compatible.
+"""Object storage client (§13) — Supabase Storage.
 
-The `minio` SDK is synchronous; calls are offloaded to a thread via
-`asyncio.to_thread` so the API/worker event loop is never blocked. A lazy
-module-level singleton mirrors the pattern used for the DB engine
-(app.db.session) — no client is constructed until first use.
+Uses the official `supabase-py` async client (native asyncio, no thread
+offloading needed — unlike the previous MinIO SDK). A lazy module-level
+singleton mirrors the pattern used for the DB engine (app.db.session).
+
+Uses the **service role key** (server-side, bypasses RLS) since this is
+trusted backend code acting on behalf of authenticated users — never
+expose that key to the browser.
 """
 
 from __future__ import annotations
 
-import asyncio
-import io
-
-from minio import Minio
-from minio.error import S3Error
+from storage3.exceptions import StorageApiError
+from supabase import AsyncClient, acreate_client
 
 from app.core.config import get_settings
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-_client: Minio | None = None
+_client: AsyncClient | None = None
 
 
-def get_client() -> Minio:
+async def get_client() -> AsyncClient:
     global _client
     if _client is None:
         settings = get_settings()
-        _client = Minio(
-            settings.minio_endpoint,
-            access_key=settings.minio_access_key,
-            secret_key=settings.minio_secret_key,
-            secure=settings.minio_secure,
-        )
+        key = settings.supabase_service_role_key or settings.supabase_anon_key
+        _client = await acreate_client(settings.supabase_url, key)
     return _client
 
 
 async def ensure_bucket() -> None:
-    """Create the configured bucket if it does not already exist."""
+    """Create the configured bucket if it does not already exist (dev convenience)."""
     settings = get_settings()
-    client = get_client()
-
-    def _ensure() -> None:
-        if not client.bucket_exists(settings.minio_bucket):
-            client.make_bucket(settings.minio_bucket)
-
-    await asyncio.to_thread(_ensure)
+    client = await get_client()
+    buckets = await client.storage.list_buckets()
+    if not any(b.id == settings.supabase_storage_bucket for b in buckets):
+        await client.storage.create_bucket(
+            settings.supabase_storage_bucket, options={"public": False}
+        )
 
 
 async def put_bytes(key: str, data: bytes, content_type: str) -> None:
     """Upload raw bytes under `key` in the configured bucket."""
     settings = get_settings()
-    client = get_client()
-
-    def _put() -> None:
-        client.put_object(
-            settings.minio_bucket,
-            key,
-            io.BytesIO(data),
-            length=len(data),
-            content_type=content_type,
-        )
-
-    await asyncio.to_thread(_put)
+    client = await get_client()
+    await client.storage.from_(settings.supabase_storage_bucket).upload(
+        key, data, file_options={"content-type": content_type, "upsert": "true"}
+    )
 
 
 async def get_bytes(key: str) -> bytes:
     """Fetch raw bytes stored under `key`. Raises StorageObjectNotFoundError if missing."""
     settings = get_settings()
-    client = get_client()
-
-    def _get() -> bytes:
-        response = client.get_object(settings.minio_bucket, key)
-        try:
-            return response.read()
-        finally:
-            response.close()
-            response.release_conn()
-
+    client = await get_client()
     try:
-        return await asyncio.to_thread(_get)
-    except S3Error as exc:
-        if exc.code == "NoSuchKey":
+        return await client.storage.from_(settings.supabase_storage_bucket).download(key)
+    except StorageApiError as exc:
+        # Supabase Storage reports the real HTTP status as a string inside
+        # the JSON body (`statusCode`), separate from the outer transport
+        # status, which is uniformly 400 for storage API errors.
+        if exc.code == "not_found" or str(exc.status) == "404":
             raise StorageObjectNotFoundError(key) from exc
         raise
 

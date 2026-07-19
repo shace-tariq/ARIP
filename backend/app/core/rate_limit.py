@@ -1,9 +1,8 @@
 """Rate limiting (§13).
 
-A single slowapi Limiter keyed by client IP. Storage is configurable:
-``memory://`` for single-process/dev/tests, ``redis://…`` in production so
-limits are shared across API replicas. Auth endpoints opt in via the
-``@limiter.limit`` decorator.
+A single slowapi Limiter keyed by client IP, backed by in-process memory
+storage — sufficient for a single-instance/serverless-function deployment
+(Vercel). Auth endpoints opt in via the ``@limiter.limit`` decorator.
 """
 
 from __future__ import annotations
