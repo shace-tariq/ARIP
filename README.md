@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Talent Intelligence Platform
 
 An ML portfolio project: semantic resume search and AI-assisted candidate
@@ -360,3 +361,7 @@ are not reliably compatible with transaction-mode pgbouncer.
   (superseded by this README for deployment/infrastructure; the ML pipeline
   design it describes is still accurate)
 - [docs/adr/](docs/adr/) — architecture decision records
+=======
+# ARIP
+AI Resume Intelligence Platform
+>>>>>>> 1176e728cb3533cbdf0d39e0929ccc0179005f60
