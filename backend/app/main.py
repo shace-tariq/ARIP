@@ -43,6 +43,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
 
+    # Fail fast rather than silently signing production tokens with the
+    # publicly-known dev default secret.
+    if settings.is_production and settings.jwt_secret == "dev-insecure-change-me":
+        raise RuntimeError(
+            "JWT_SECRET is still the insecure development default in a "
+            "production environment. Set a random 32+ byte JWT_SECRET."
+        )
+
     # Human-readable console logs in dev; JSON everywhere else.
     configure_logging(settings.log_level, json_output=settings.is_production)
 

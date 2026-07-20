@@ -39,6 +39,11 @@ class Settings(BaseSettings):
     supabase_storage_bucket: str = Field(default="resumes")
 
     # ---- Resume ingestion (§9, M2) ----
+    # NOTE: Vercel's serverless functions hard-cap the request body at 4.5MB
+    # regardless of this setting — requests larger than that are rejected by
+    # Vercel's platform before reaching this app at all (a generic platform
+    # error, not our own 413 JSON response). On Vercel, set this to 4 (MB)
+    # so the app's own validation is the one that fires, with a clean error.
     max_upload_size_mb: int = Field(default=10)
     ocr_min_chars_per_page: int = Field(default=20)  # below this, trigger OCR fallback
 

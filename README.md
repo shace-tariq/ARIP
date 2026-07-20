@@ -260,6 +260,7 @@ LLM-written match explanations.
 | `ANTHROPIC_MODEL` | no | default `claude-sonnet-4-5` |
 | `EMBEDDING_PROVIDER` | no (default `sentence-transformers`) | `sentence-transformers` or `fake` (tests) |
 | `EMBEDDING_MODEL` / `EMBEDDING_DIMENSION` | no | default `all-MiniLM-L6-v2` / `384` |
+| `MAX_UPLOAD_SIZE_MB` | no (default `10`) | **Set to `4` on Vercel** — Vercel hard-caps request bodies at 4.5MB regardless of this setting; a lower value here makes this app's own clean `413` response fire before Vercel's platform-level rejection would |
 | `NEXT_PUBLIC_API_BASE_URL` | yes (frontend) | Backend API base URL |
 
 Full templates: [.env.example](.env.example), [backend/.env.example](backend/.env.example).
@@ -281,6 +282,77 @@ npm run build
 ```
 
 CI runs the same checks on every push/PR (`.github/workflows/`).
+
+## Troubleshooting
+
+**Login/session-restore silently fails in production (works locally).**
+The frontend and backend are two separate `*.vercel.app` projects, which
+browsers treat as different *sites* (not just different origins). Set
+`COOKIE_SAMESITE=none` and `COOKIE_SECURE=true` as backend environment
+variables (see the table above) — without this, the refresh-token cookie
+is never sent back to the backend by the browser at all.
+
+**Resume upload returns a platform error (not this app's own JSON error)
+for files just under `MAX_UPLOAD_SIZE_MB`.** Vercel hard-caps serverless
+function request bodies at **4.5MB**, independent of this app's own
+`MAX_UPLOAD_SIZE_MB` setting. Set `MAX_UPLOAD_SIZE_MB=4` on the backend's
+Vercel project so this app's own clean `413` fires first; there is no way
+to raise Vercel's 4.5MB ceiling itself for a standard serverless function.
+
+**Scanned/image resumes always end up `status=failed` in production, but
+work locally.** OCR (`pytesseract`) shells out to the system `tesseract-ocr`
+binary. Vercel's Python runtime has no mechanism to install system/OS
+packages, so this binary is not present in the deployed function — OCR
+cannot work there. This is a known, accepted limitation of hosting the
+backend on Vercel (see "Known limitations" below), not a bug to chase.
+Text-native PDFs, DOCX, and TXT resumes are unaffected. If OCR support is a
+hard requirement, the backend needs to move to a host that allows a custom
+Docker image (e.g. Render, Fly.io) so `tesseract-ocr` can be installed at
+build time — this is a hosting-provider change and should not be done
+without deciding to make that move deliberately.
+
+**Deploy fails, or the function crashes on cold start with something like
+`TypeError: unsupported operand type(s) for |: 'type' and 'NoneType'`.**
+This codebase uses `X | None`-style type hints (PEP 604), which require
+**Python 3.10 or newer** to evaluate at runtime (Pydantic evaluates these
+annotations when building its models, even though `from __future__ import
+annotations` makes them lazy at the language level). Check which Python
+version Vercel actually built the function with in the deployment's build
+logs / Project Settings, and set it to 3.12 (matching
+`backend/pyproject.toml`'s `requires-python = ">=3.12"`) if a version
+picker is available for your project. This has not been empirically
+verified against a real Vercel deployment as of this writing — treat it as
+the first thing to check if the backend fails to boot.
+
+**Deploy fails with a function-size error.** `sentence-transformers` pulls
+in `torch`. `backend/requirements.txt` pins the CPU-only build (via
+`--extra-index-url https://download.pytorch.org/whl/cpu`) specifically to
+avoid bundling the much larger CUDA/NVIDIA wheel stack, but the combined
+bundle (torch + transformers + pymupdf + pillow) may still be large. If it
+doesn't fit: check for a higher size-limit tier on your Vercel plan, or
+swap the embedder for a hosted embeddings API behind the existing
+`Embedder` interface (`backend/app/ml/embedder/`) — no other code needs to
+change for that swap.
+
+**`DuplicatePreparedStatementError` / "prepared statement ... does not
+exist"** under real traffic. This means `DATABASE_URL` is pointed at
+Supabase's port-6543 transaction pooler but the asyncpg statement-cache
+workaround isn't taking effect — confirm you're running the code as
+committed (`backend/app/db/session.py` sets `connect_args=
+{"statement_cache_size": 0}` and `NullPool` specifically for this).
+
+**CORS errors in the browser console.** `CORS_ORIGINS` must be the
+frontend's *exact* deployed URL (scheme + host, no trailing slash), set on
+the **backend's** Vercel project. A mismatch (wrong scheme, trailing
+slash, or pointing at the wrong deployment) will cause every
+cross-origin request to be blocked by the browser before it's even sent.
+
+**Alembic migration fails against Supabase.** Make sure you're running
+`alembic upgrade head` from a machine with network access to Supabase,
+using the **direct** connection string (port 5432) or the **session**
+pooler — not the transaction pooler (port 6543) that the app itself uses
+at runtime; DDL statements (`CREATE TABLE`, `CREATE INDEX ... USING hnsw`)
+are not reliably compatible with transaction-mode pgbouncer.
 
 ## Documentation
 

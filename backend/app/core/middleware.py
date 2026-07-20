@@ -16,6 +16,9 @@ _SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Permitted-Cross-Domain-Policies": "none",
     "Cache-Control": "no-store",
+    # Vercel terminates TLS for every deployment; browsers ignore this header
+    # over plain HTTP (e.g. local dev), so it's safe to send unconditionally.
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains",
 }
 
 
