@@ -46,17 +46,30 @@ class Settings(BaseSettings):
     # so the app's own validation is the one that fires, with a clean error.
     max_upload_size_mb: int = Field(default=10)
     ocr_min_chars_per_page: int = Field(default=20)  # below this, trigger OCR fallback
+    # Providers: local (stdlib+pypdf, optional local OCR when `documents` extra
+    # is installed) or remote_http (dedicated parser/OCR worker).
+    document_parser_provider: str = Field(default="local")
+    document_parser_url: str = Field(default="")
+    document_parser_api_key: str = Field(default="")
 
     # ---- Generation Engine (§21). Providers: mock (default), claude. ----
     generation_provider: str = Field(default="mock")
     anthropic_api_key: str = Field(default="")
     anthropic_model: str = Field(default="claude-sonnet-4-5")
 
-    # ---- Embedder (§8, M3). Providers: sentence-transformers (default), fake. ----
+    # ---- Embedder (§8, M3). Providers: sentence-transformers (default, local
+    # model — requires the `dev` extra, not installed on Vercel), fake
+    # (tests), huggingface_api (remote HTTP call, no torch — used on Vercel
+    # so the deployed function never bundles torch/sentence-transformers). ----
     embedding_provider: str = Field(default="sentence-transformers")
     embedding_model: str = Field(default="all-MiniLM-L6-v2")
     embedding_dimension: int = Field(default=384)  # must match embedding_model's output dim
     search_default_limit: int = Field(default=10)
+    # Hugging Face Inference API (only used when embedding_provider=huggingface_api).
+    huggingface_api_key: str = Field(default="")
+    embedding_api_url: str = Field(
+        default="https://api-inference.huggingface.co/pipeline/feature-extraction"
+    )
 
     # ---- Matching (§11, M4) ----
     match_semantic_weight: float = Field(default=0.5)

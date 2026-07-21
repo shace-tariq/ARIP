@@ -5,41 +5,55 @@ build-backend = "hatchling.build"
 [project]
 name = "tip-backend"
 version = "0.1.0"
-description = "Talent Intelligence Platform — semantic resume search & AI matching (ML portfolio)"
+description = "Talent Intelligence Platform - semantic resume search and AI matching"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
-    "uvicorn[standard]>=0.32",
     "pydantic[email]>=2.9",
     "pydantic-settings>=2.6",
     "structlog>=24.4",
     "prometheus-client>=0.21",
     "sqlalchemy[asyncio]>=2.0",
     "asyncpg>=0.30",
-    "alembic>=1.14",
-    # Identity & authentication (M1).
-    "argon2-cffi>=23.1",       # password hashing
-    "pyjwt>=2.10",             # JWT access tokens
-    "slowapi>=0.1.9",          # rate limiting (in-process memory storage)
-    # Ingestion & parsing (M2). Synchronous: upload -> parse -> embed in one request.
-    "python-multipart>=0.0.12", # multipart/form-data (file upload) parsing
-    "supabase>=2.10",          # Supabase Storage (async client) + Postgres project
-    "pymupdf>=1.24",           # PDF text extraction (§9)
-    "python-docx>=1.1",        # DOCX text extraction (§9)
-    "pytesseract>=0.3.10",     # OCR fallback (§9) - requires tesseract-ocr binary
-    "pillow>=10.4",            # image handling for OCR
-    # Semantic search & AI matching (M3/M4).
-    "sentence-transformers>=3.0", # resume/job embeddings (§8)
-    "pgvector>=0.3",              # pgvector SQLAlchemy type + comparator
-    "anthropic>=0.40",            # Claude generation provider (§21)
+    "argon2-cffi>=23.1",
+    "pyjwt>=2.10",
+    "slowapi>=0.1.9",
+    "python-multipart>=0.0.12",
+    "supabase>=2.10",
+    "pypdf>=5.0",
+    "httpx>=0.27",
+    "pgvector>=0.3",
+    "anthropic>=0.40",
 ]
 
 [project.optional-dependencies]
+# Local real-model embeddings. This pulls torch and must not be installed
+# into the Vercel API function; production should use EMBEDDING_PROVIDER=huggingface_api.
+embeddings = [
+    "sentence-transformers>=3.0",
+]
+
+# Local rich document parsing and OCR. PyMuPDF/Pillow are native packages and
+# pytesseract also needs the system tesseract-ocr binary, so these belong in a
+# local worker/dev environment, not in the Vercel API bundle.
+documents = [
+    "pymupdf>=1.24",
+    "python-docx>=1.1",
+    "pytesseract>=0.3.10",
+    "pillow>=10.4",
+]
+
 dev = [
+    "uvicorn[standard]>=0.32",
+    "alembic>=1.14",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
-    "httpx>=0.27",
-    "aiosqlite>=0.20",         # in-memory async DB for hermetic tests
+    "aiosqlite>=0.20",
+    "sentence-transformers>=3.0",
+    "pymupdf>=1.24",
+    "python-docx>=1.1",
+    "pytesseract>=0.3.10",
+    "pillow>=10.4",
     "ruff>=0.8",
     "mypy>=1.13",
 ]
@@ -47,7 +61,6 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
-# ----------------------------- Ruff ------------------------------- #
 [tool.ruff]
 target-version = "py312"
 line-length = 100
@@ -55,29 +68,24 @@ src = ["app", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "C4", "SIM", "ASYNC"]
-# UP046/UP047: we intentionally use TypeVar/Generic (PEP 695 generics interact
-# awkwardly with pydantic generic models and some tooling). Keep explicit form.
+# UP046/UP047: keep explicit TypeVar/Generic for Pydantic/tooling compatibility.
 ignore = ["UP046", "UP047"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
 
 [tool.ruff.lint.per-file-ignores]
-# Alembic autogenerates long create_table/index lines.
 "alembic/versions/*" = ["E501"]
 
 [tool.ruff.lint.flake8-bugbear]
-# FastAPI dependency-injection markers are safe as argument defaults.
 extend-immutable-calls = ["fastapi.Depends", "fastapi.Security", "fastapi.Query"]
 
-# ----------------------------- Mypy ------------------------------- #
 [tool.mypy]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
 
-# ---------------------------- Pytest ------------------------------ #
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

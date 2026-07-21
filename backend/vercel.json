@@ -6,6 +6,12 @@
       "config": { "maxLambdaSize": "250mb" }
     }
   ],
+  "env": {
+    "ENVIRONMENT": "production",
+    "EMBEDDING_PROVIDER": "huggingface_api",
+    "DOCUMENT_PARSER_PROVIDER": "local",
+    "MAX_UPLOAD_SIZE_MB": "4"
+  },
   "routes": [
     { "src": "/(.*)", "dest": "api/index.py" }
   ]

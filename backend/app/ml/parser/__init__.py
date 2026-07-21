@@ -1,27 +1,38 @@
-"""Document parser (§9, §10) — text extraction + structured extraction.
+"""Document parser public API.
 
-Resume side: PDF/DOCX/TXT/image extraction with OCR fallback, and
-dictionary-based structured/skill extraction. Job descriptions (§10) reuse
-`SkillDictionary`/`guess_years_experience` directly rather than a parallel
-pipeline — see app.services.job_service.
+The package initializer exports dependency-free parser contracts and
+structured extraction helpers only. Local OCR/PDF dependencies are imported
+lazily by app.ml.parser.extract when a resume upload actually needs them.
 """
 
 from app.ml.parser.base import (
+    DocumentExtractionDependencyError,
     ExtractedText,
     MatchedSkill,
     StructuredResume,
+    TextExtractor,
     UnsupportedDocumentTypeError,
 )
-from app.ml.parser.extract import extract_text
+from app.ml.parser.service import (
+    build_text_extractor,
+    extract_document_text,
+    get_text_extractor,
+    reset_text_extractor,
+)
 from app.ml.parser.structured import SkillDictionary, extract_structured, guess_years_experience
 
 __all__ = [
+    "DocumentExtractionDependencyError",
     "ExtractedText",
     "MatchedSkill",
     "SkillDictionary",
     "StructuredResume",
+    "TextExtractor",
     "UnsupportedDocumentTypeError",
+    "build_text_extractor",
+    "extract_document_text",
     "extract_structured",
-    "extract_text",
+    "get_text_extractor",
     "guess_years_experience",
+    "reset_text_extractor",
 ]

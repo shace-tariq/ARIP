@@ -1,33 +1,23 @@
-# Vercel's Python runtime installs from requirements.txt. This mirrors
-# [project.dependencies] in pyproject.toml (the source of truth for local
-# dev / CI, installed there via `pip install ".[dev]"`) — keep both in sync,
-# with one deliberate exception: the CPU-only torch pin below, which exists
-# only to fit Vercel's serverless function size limit (see next comment).
+# Production/Vercel runtime dependencies only.
+#
+# Heavy local-only packages are intentionally absent:
+# - sentence-transformers / torch: use EMBEDDING_PROVIDER=huggingface_api on Vercel
+# - pymupdf / pytesseract / pillow: use text-native PDF parsing here, or a remote
+#   parser/OCR service for scanned PDFs and images
+# - uvicorn / alembic / test tools: local dev and CI use `pip install ".[dev]"`
 fastapi>=0.115
-uvicorn[standard]>=0.32
 pydantic[email]>=2.9
 pydantic-settings>=2.6
 structlog>=24.4
 prometheus-client>=0.21
 sqlalchemy[asyncio]>=2.0
 asyncpg>=0.30
-alembic>=1.14
 argon2-cffi>=23.1
 pyjwt>=2.10
 slowapi>=0.1.9
 python-multipart>=0.0.12
 supabase>=2.10
-pymupdf>=1.24
-python-docx>=1.1
-pytesseract>=0.3.10
-pillow>=10.4
-# sentence-transformers pulls in torch. The default PyPI torch wheel bundles
-# the CUDA/NVIDIA runtime stack (multiple GB unpacked) which is both useless
-# on Vercel (CPU-only, no GPU) and almost certainly over the function size
-# limit. Pinning to the CPU-only build from PyTorch's own index keeps the
-# deployed bundle as small as it can be for this dependency.
---extra-index-url https://download.pytorch.org/whl/cpu
-torch>=2.2,<3
-sentence-transformers>=3.0
+pypdf>=5.0
+httpx>=0.27
 pgvector>=0.3
 anthropic>=0.40

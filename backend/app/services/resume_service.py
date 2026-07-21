@@ -24,7 +24,12 @@ from app.core import storage
 from app.core.config import get_settings
 from app.core.errors import PayloadTooLargeError, UnsupportedMediaTypeError
 from app.ml.embedder import get_embedder
-from app.ml.parser import SkillDictionary, StructuredResume, extract_structured, extract_text
+from app.ml.parser import (
+    SkillDictionary,
+    StructuredResume,
+    extract_document_text,
+    extract_structured,
+)
 from app.ml.parser.base import UnsupportedDocumentTypeError
 from app.models.candidate import Candidate
 from app.models.candidate_skill import CandidateSkill
@@ -151,7 +156,7 @@ class ResumeService:
         truncated error message; the row is retriable via re-upload (§9).
         """
         try:
-            extracted = extract_text(data, filename)
+            extracted = await extract_document_text(data, filename)
 
             all_skills = await self.skills.list_all()
             skill_by_name = {s.canonical_name: s for s in all_skills}

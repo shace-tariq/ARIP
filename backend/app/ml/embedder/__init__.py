@@ -1,36 +1,47 @@
-"""Embedder (§8): text -> vector, with a lazy process-wide singleton.
+"""Embedder provider selection.
 
-`EMBEDDING_PROVIDER` selects the implementation: "sentence-transformers"
-(default, real model) or "fake" (deterministic, offline — used by tests via
-dependency override, mirroring the Generation Engine's Mock provider).
-
-There is no Model Registry table (§22) in this milestone — the pivot to an
-ML-portfolio focus prioritizes the embedding/search/matching pipeline over
-registry infrastructure. Each embedding row instead carries `model_version`
-directly (still versioned, still §7-compliant, just without the extra CRUD
-layer). Swapping models means bumping `EMBEDDING_MODEL`/`EMBEDDING_DIMENSION`
-and writing a fresh migration — the "never mix vector spaces" rule still
-holds, enforced by convention rather than a registry table.
+The public package avoids importing concrete providers at module import time,
+so FastAPI startup never imports optional local ML packages. Provider modules
+are loaded only when EMBEDDING_PROVIDER is resolved by get_embedder().
 """
 
 from __future__ import annotations
 
 from app.core.config import get_settings
 from app.ml.embedder.base import Embedder, cosine_similarity
-from app.ml.embedder.fake import FakeEmbedder
-from app.ml.embedder.sentence_transformer import SentenceTransformerEmbedder
 
 _embedder: Embedder | None = None
+
+
+class UnknownEmbeddingProviderError(ValueError):
+    """Raised when EMBEDDING_PROVIDER names a provider that is not wired."""
 
 
 def get_embedder() -> Embedder:
     global _embedder
     if _embedder is None:
         settings = get_settings()
-        if settings.embedding_provider == "fake":
+        provider = settings.embedding_provider.lower()
+        if provider == "fake":
+            from app.ml.embedder.fake import FakeEmbedder
+
             _embedder = FakeEmbedder(dimension=settings.embedding_dimension)
-        else:
+        elif provider == "huggingface_api":
+            from app.ml.embedder.huggingface_api import HuggingFaceAPIEmbedder
+
+            _embedder = HuggingFaceAPIEmbedder(
+                model_name=settings.embedding_model,
+                api_key=settings.huggingface_api_key,
+                api_base=settings.embedding_api_url,
+            )
+        elif provider == "sentence-transformers":
+            from app.ml.embedder.sentence_transformer import SentenceTransformerEmbedder
+
             _embedder = SentenceTransformerEmbedder(model_name=settings.embedding_model)
+        else:
+            raise UnknownEmbeddingProviderError(
+                "EMBEDDING_PROVIDER must be one of: fake, huggingface_api, sentence-transformers."
+            )
     return _embedder
 
 
@@ -42,8 +53,7 @@ def reset_embedder() -> None:
 
 __all__ = [
     "Embedder",
-    "FakeEmbedder",
-    "SentenceTransformerEmbedder",
+    "UnknownEmbeddingProviderError",
     "cosine_similarity",
     "get_embedder",
     "reset_embedder",

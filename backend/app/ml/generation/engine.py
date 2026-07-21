@@ -1,13 +1,4 @@
-"""Generation Engine facade (§21).
-
-Services call `GenerationEngine.generate(...)`; the engine delegates to the
-configured provider and emits a uniform observability log line (token/cost
-capture lives here so it is provider-agnostic — §28).
-
-`build_engine` is the single place that maps the `GENERATION_PROVIDER`
-setting to a concrete provider — selection is config-driven, so adding a
-vendor is a one-line registration that never touches calling code.
-"""
+"""Generation Engine facade."""
 
 from __future__ import annotations
 
@@ -18,18 +9,9 @@ from app.ml.generation.base import (
     GenerationRequest,
     GenerationResult,
 )
-from app.ml.generation.providers.claude import ClaudeProvider
-from app.ml.generation.providers.mock import MockProvider
 
 logger = get_logger(__name__)
-
-# Registry of available providers. OpenAI/Gemini/Ollama are documented in
-# the architecture (§21) but not implemented — out of scope for the
-# ML-portfolio pivot, which prioritizes one real, working integration.
-_PROVIDERS: dict[str, type[GenerationProvider]] = {
-    "mock": MockProvider,
-    "claude": ClaudeProvider,
-}
+_PROVIDERS = {"mock", "claude"}
 
 
 class UnknownProviderError(ValueError):
@@ -62,9 +44,16 @@ def build_engine(settings: Settings | None = None) -> GenerationEngine:
     """Construct a GenerationEngine from settings."""
     settings = settings or get_settings()
     key = settings.generation_provider.lower()
-    provider_cls = _PROVIDERS.get(key)
-    if provider_cls is None:
+    if key == "mock":
+        from app.ml.generation.providers.mock import MockProvider
+
+        provider: GenerationProvider = MockProvider()
+    elif key == "claude":
+        from app.ml.generation.providers.claude import ClaudeProvider
+
+        provider = ClaudeProvider()
+    else:
         raise UnknownProviderError(
             f"GENERATION_PROVIDER='{key}' is not registered. Available: {sorted(_PROVIDERS)}"
         )
-    return GenerationEngine(provider_cls())
+    return GenerationEngine(provider)

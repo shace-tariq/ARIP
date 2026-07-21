@@ -1,4 +1,4 @@
-# Not needed at runtime by the deployed API function — trims the bundle.
+# Not needed at runtime by the deployed API function.
 tests/
 alembic/
 datasets/
