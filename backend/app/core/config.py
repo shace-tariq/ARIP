@@ -77,7 +77,10 @@ class Settings(BaseSettings):
     match_experience_weight: float = Field(default=0.2)
 
     # ---- API ----
-    cors_origins: str = Field(default="http://localhost:3000")
+    frontend_origin: str = Field(default="https://arip-f227.vercel.app")
+    cors_origins: str = Field(
+        default="http://localhost:3000,https://arip-f227.vercel.app"
+    )
 
     # ---- Auth / JWT (§14, M1) ----
     # NOTE: override jwt_secret in every real environment via env var.
@@ -101,7 +104,13 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         """CORS origins as a list (env supplies a comma-separated string)."""
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+        origins = [*self.cors_origins.split(","), self.frontend_origin]
+        normalized: list[str] = []
+        for origin in origins:
+            value = origin.strip().rstrip("/")
+            if value and value not in normalized:
+                normalized.append(value)
+        return normalized
 
     @property
     def refresh_cookie_path(self) -> str:

@@ -12,8 +12,15 @@
 
 import type { AuthResponse, AuthUser, Envelope, HealthResponse } from "@/types";
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
+const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000"
+).replace(/\/+$/, "");
+const AUTH_REFRESH_PATH = "/api/v1/auth/refresh";
+
+function apiUrl(path: string): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${API_BASE_URL}${normalizedPath}`;
+}
 
 let accessToken: string | null = null;
 
@@ -44,14 +51,14 @@ async function request<T>(
   if (options.body) headers.set("Content-Type", "application/json");
   if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
 
-  const res = await fetch(`${API_BASE_URL}${path}`, {
+  const res = await fetch(apiUrl(path), {
     ...options,
     headers,
     credentials: "include",
     cache: "no-store",
   });
 
-  if (res.status === 401 && allowRetry && path !== "/api/v1/auth/refresh") {
+  if (res.status === 401 && allowRetry && path !== AUTH_REFRESH_PATH) {
     const refreshed = await tryRefresh();
     if (refreshed) return request<T>(path, options, false);
   }
@@ -92,7 +99,7 @@ export async function login(email: string, password: string): Promise<AuthUser> 
 async function tryRefresh(): Promise<boolean> {
   try {
     const res = await request<AuthResponse>(
-      "/api/v1/auth/refresh",
+      AUTH_REFRESH_PATH,
       { method: "POST" },
       false,
     );
@@ -125,7 +132,7 @@ export async function logout(): Promise<void> {
 
 /** Liveness probe. `/health` is unenveloped, so fetch it directly. */
 export async function getHealth(): Promise<HealthResponse> {
-  const res = await fetch(`${API_BASE_URL}/health`, {
+  const res = await fetch(apiUrl("/health"), {
     headers: { Accept: "application/json" },
     cache: "no-store",
   });
