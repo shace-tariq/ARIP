@@ -1,0 +1,51 @@
+{
+  "algorithm": "logistic_regression",
+  "feature_names": [
+    "embedding_similarity",
+    "skill_overlap",
+    "experience_score",
+    "education_score",
+    "certifications_count",
+    "resume_length",
+    "keyword_overlap"
+  ],
+  "label_column": "suitable",
+  "trained_at": "2026-07-25T12:25:40.104792+00:00",
+  "dataset_path": "datasets/ranking/synthetic_match_training_data.csv",
+  "dataset_size": 6000,
+  "train_size": 4800,
+  "test_size": 1200,
+  "positive_rate": 0.5417,
+  "candidate_metrics": {
+    "logistic_regression": {
+      "accuracy": 0.7675,
+      "precision": 0.7732,
+      "recall": 0.8077,
+      "f1": 0.7901,
+      "roc_auc": 0.8413
+    },
+    "random_forest": {
+      "accuracy": 0.7717,
+      "precision": 0.7789,
+      "recall": 0.8077,
+      "f1": 0.7931,
+      "roc_auc": 0.8311
+    },
+    "xgboost": {
+      "accuracy": 0.7458,
+      "precision": 0.7563,
+      "recall": 0.7831,
+      "f1": 0.7695,
+      "roc_auc": 0.8163
+    }
+  },
+  "feature_importance": {
+    "embedding_similarity": 0.2216,
+    "skill_overlap": 0.2201,
+    "experience_score": 0.2045,
+    "education_score": 0.1017,
+    "certifications_count": 0.1161,
+    "resume_length": 0.0675,
+    "keyword_overlap": 0.0685
+  }
+}

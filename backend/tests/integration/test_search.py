@@ -45,7 +45,7 @@ def _auth(token: str) -> dict[str, str]:
 async def test_create_job_generates_embedding(api: AsyncClient) -> None:
     token = await _register_and_get_token(api)
     resp = await api.post(
-        JOBS, headers=_auth(token), json={"title": "Python Engineer", "raw_text": JOB_TEXT}
+        JOBS, headers=_auth(token), json={"title": "Python Engineer", "description": JOB_TEXT}
     )
     assert resp.status_code == 201
     body = resp.json()["data"]
@@ -69,7 +69,7 @@ async def test_search_ranks_relevant_resume_first(api: AsyncClient) -> None:
     assert chef_upload.json()["data"]["status"] == "parsed"
 
     job = await api.post(
-        JOBS, headers=_auth(token), json={"title": "Python Engineer", "raw_text": JOB_TEXT}
+        JOBS, headers=_auth(token), json={"title": "Python Engineer", "description": JOB_TEXT}
     )
     job_id = job.json()["data"]["id"]
 
@@ -88,7 +88,7 @@ async def test_search_is_org_scoped(api: AsyncClient) -> None:
         RESUMES, headers=_auth(token_a), files={"file": ("jane.txt", PYTHON_RESUME, "text/plain")}
     )
     job_a = await api.post(
-        JOBS, headers=_auth(token_a), json={"title": "Python Engineer", "raw_text": JOB_TEXT}
+        JOBS, headers=_auth(token_a), json={"title": "Python Engineer", "description": JOB_TEXT}
     )
 
     token_b = await _register_and_get_token(api, "b@other.com")
@@ -101,6 +101,6 @@ async def test_search_is_org_scoped(api: AsyncClient) -> None:
 @pytest.mark.asyncio
 async def test_search_requires_permission(api: AsyncClient) -> None:
     token = await _register_and_get_token(api)
-    job = await api.post(JOBS, headers=_auth(token), json={"title": "X", "raw_text": JOB_TEXT})
+    job = await api.post(JOBS, headers=_auth(token), json={"title": "X", "description": JOB_TEXT})
     resp = await api.post(SEARCH, json={"job_id": job.json()["data"]["id"]})
     assert resp.status_code == 401

@@ -3,6 +3,10 @@ tests/
 alembic/
 datasets/
 prompts/
+scripts/
+# NOTE: app/ml/artifacts/ (the trained model + metadata) is intentionally
+# NOT excluded here — the deployed API loads it at runtime (app.ml.ranking,
+# app.ml.explain).
 .venv/
 .venv-verify/
 *.db

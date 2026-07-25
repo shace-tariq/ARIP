@@ -13,10 +13,31 @@ class ResumeResponse(BaseModel):
     status: str
     original_filename: str
     mime_type: str
+    file_size_bytes: int
+    text_char_count: int
+    used_ocr: bool
     error_message: str
     candidate_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class ResumeListResponse(BaseModel):
+    items: list[ResumeResponse]
+    limit: int
+    offset: int
+
+
+class ResumePreviewResponse(BaseModel):
+    id: uuid.UUID
+    original_filename: str
+    status: str
+    raw_text: str
+    text_char_count: int
+
+
+class DeleteResumeResponse(BaseModel):
+    detail: str
 
 
 class CandidateSkillResponse(BaseModel):

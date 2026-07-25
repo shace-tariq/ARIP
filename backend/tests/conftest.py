@@ -97,6 +97,9 @@ class FakeStorage:
             raise storage.StorageObjectNotFoundError(key)
         return self.objects[key]
 
+    async def delete_object(self, key: str) -> None:
+        self.objects.pop(key, None)
+
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
@@ -129,6 +132,7 @@ async def api(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[AsyncClient]:
     fake_storage = FakeStorage()
     monkeypatch.setattr(storage, "put_bytes", fake_storage.put_bytes)
     monkeypatch.setattr(storage, "get_bytes", fake_storage.get_bytes)
+    monkeypatch.setattr(storage, "delete_object", fake_storage.delete_object)
 
     # Deterministic, offline embedder (§8 mirror of the Mock generation
     # provider) — patched at each import site that resolved it directly.

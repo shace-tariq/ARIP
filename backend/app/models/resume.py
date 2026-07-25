@@ -9,7 +9,7 @@ from __future__ import annotations
 import uuid
 from typing import TYPE_CHECKING, Final
 
-from sqlalchemy import ForeignKey, String, Text, Uuid
+from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -36,9 +36,12 @@ class Resume(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
     storage_key: Mapped[str] = mapped_column(String(1024), nullable=False)
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     file_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(16), default=STATUS_UPLOADED, nullable=False)
     raw_text: Mapped[str] = mapped_column(Text, default="")
+    text_char_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    used_ocr: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     error_message: Mapped[str] = mapped_column(String(1024), default="")
 
     candidate: Mapped[Candidate | None] = relationship(

@@ -20,6 +20,28 @@ The backend is designed for Vercel as a lightweight API function:
 This keeps Vercel's serverless bundle small while preserving local ML and OCR
 workflows.
 
+## Features
+
+- **Resumes** — upload, list, preview, replace, delete. See
+  [docs/RESUME_MANAGEMENT_API.md](docs/RESUME_MANAGEMENT_API.md).
+- **Jobs** — create, list (with pagination + search), view, edit, delete job
+  descriptions. Each create/edit re-embeds the job so semantic search and AI
+  matching stay in sync. See
+  [docs/JOB_MANAGEMENT_API.md](docs/JOB_MANAGEMENT_API.md). Frontend pages
+  live under `/jobs`.
+- **Search & matching** — semantic candidate search and AI match scoring
+  against a job (`/api/v1/search`, `/api/v1/match`). `/api/v1/match/by-job`
+  runs the full ranked workflow (job → pgvector search → top-N candidates →
+  score breakdown, strengths/weaknesses, hiring recommendation, confidence,
+  LLM explanation) behind the `/matches` frontend page.
+- **ML suitability model** — a real trained scikit-learn/XGBoost classifier
+  (compared: Logistic Regression, Random Forest, XGBoost; selected by
+  ROC-AUC) predicts a candidate-suitability probability that drives the
+  final ranking in `/api/v1/match/by-job`, alongside `GET
+  /api/v1/match/model-info` (algorithm, metrics, feature importance) shown
+  in the `/matches` page's "Model Info" panel. Full methodology, dataset
+  generation, and retraining instructions: [docs/ML_PIPELINE.md](docs/ML_PIPELINE.md).
+
 ## Backend Setup
 
 ```bash

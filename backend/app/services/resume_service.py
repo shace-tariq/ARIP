@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import storage
 from app.core.config import get_settings
 from app.core.errors import PayloadTooLargeError, UnsupportedMediaTypeError
+from app.core.logging import get_logger
 from app.ml.embedder import get_embedder
 from app.ml.parser import (
     SkillDictionary,
@@ -43,6 +44,7 @@ from app.repositories.skill import SkillRepository
 
 _ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".png", ".jpg", ".jpeg"}
 _MAX_ERROR_LEN = 1000
+logger = get_logger(__name__)
 
 _MIME_BY_EXTENSION = {
     ".pdf": "application/pdf",
@@ -124,13 +126,20 @@ class ResumeService:
             uploaded_by=uploaded_by,
             original_filename=filename,
             mime_type=mime_type,
+            file_size_bytes=len(data),
             file_hash=file_hash,
             status=STATUS_UPLOADED,
         )
         storage_key = f"resumes/{org_id}/{resume.id}{ext}"
+        resume.original_filename = filename
+        resume.mime_type = mime_type
+        resume.file_size_bytes = len(data)
+        resume.file_hash = file_hash
         resume.storage_key = storage_key
         resume.status = STATUS_PARSING
         resume.error_message = ""
+        resume.text_char_count = 0
+        resume.used_ocr = False
 
         await storage.put_bytes(storage_key, data, mime_type)
 
@@ -146,8 +155,86 @@ class ResumeService:
         await self._parse_and_embed(resume, data, filename)
         return UploadResult(resume=resume, is_new=True)
 
+    async def list_resumes(self, org_id: uuid.UUID, *, limit: int, offset: int) -> list[Resume]:
+        return await self.resumes.list_recent(org_id, limit=limit, offset=offset)
+
     async def get_status(self, org_id: uuid.UUID, resume_id: uuid.UUID) -> Resume | None:
         return await self.resumes.get_by_id(org_id, resume_id)
+
+    async def replace_and_process(
+        self,
+        *,
+        org_id: uuid.UUID,
+        resume_id: uuid.UUID,
+        uploaded_by: uuid.UUID,
+        filename: str,
+        data: bytes,
+    ) -> Resume | None:
+        resume = await self.resumes.get_by_id(org_id, resume_id)
+        if resume is None:
+            return None
+
+        ext = _extension(filename)
+        if ext not in _ALLOWED_EXTENSIONS:
+            raise UnsupportedMediaTypeError(
+                f"Unsupported file type '{ext or '(none)'}'. "
+                f"Allowed: {', '.join(sorted(_ALLOWED_EXTENSIONS))}."
+            )
+
+        max_bytes = get_settings().max_upload_size_mb * 1024 * 1024
+        if len(data) > max_bytes:
+            raise PayloadTooLargeError(
+                f"File exceeds the {get_settings().max_upload_size_mb} MB upload limit."
+            )
+
+        old_storage_key = resume.storage_key
+        storage_key = f"resumes/{org_id}/{resume.id}{ext}"
+        resume.uploaded_by = uploaded_by
+        resume.original_filename = filename
+        resume.mime_type = _MIME_BY_EXTENSION[ext]
+        resume.file_size_bytes = len(data)
+        resume.file_hash = hashlib.sha256(data).hexdigest()
+        resume.storage_key = storage_key
+        resume.status = STATUS_PARSING
+        resume.error_message = ""
+        resume.raw_text = ""
+        resume.text_char_count = 0
+        resume.used_ocr = False
+
+        existing_candidate = await self.candidates.get_by_resume_id(resume.id)
+        if existing_candidate is not None:
+            await self.candidates.delete(existing_candidate)
+            await self.session.flush()
+
+        await storage.put_bytes(storage_key, data, resume.mime_type)
+        if old_storage_key and old_storage_key != storage_key:
+            await storage.delete_object(old_storage_key)
+
+        await self.session.commit()
+        await self._parse_and_embed(resume, data, filename)
+        return resume
+
+    async def delete_resume(self, org_id: uuid.UUID, resume_id: uuid.UUID) -> bool:
+        resume = await self.resumes.get_by_id(org_id, resume_id)
+        if resume is None:
+            return False
+
+        storage_key = resume.storage_key
+        await self.resumes.delete(resume)
+        await self.audit.record(
+            action="resume.deleted",
+            org_id=org_id,
+            entity_type="resume",
+            entity_id=str(resume_id),
+        )
+        await self.session.commit()
+
+        if storage_key:
+            try:
+                await storage.delete_object(storage_key)
+            except Exception as exc:  # noqa: BLE001 - DB delete is the source of truth
+                logger.warning("resume.storage_delete_failed", key=storage_key, error=str(exc))
+        return True
 
     # ------------------------------------------------------------------ #
     async def _parse_and_embed(self, resume: Resume, data: bytes, filename: str) -> None:
@@ -207,6 +294,8 @@ class ResumeService:
             await self.embeddings.replace_for_candidate(candidate.id, embedding_rows)
 
             resume.raw_text = extracted.text
+            resume.text_char_count = len(extracted.text)
+            resume.used_ocr = structured.used_ocr
             resume.status = STATUS_PARSED
 
             await self.audit.record(

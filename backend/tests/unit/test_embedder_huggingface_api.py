@@ -16,9 +16,7 @@ from app.ml.embedder.huggingface_api import HuggingFaceAPIEmbedder
 
 
 def _canned_response(payload: object) -> httpx.Response:
-    return httpx.Response(
-        200, json=payload, request=httpx.Request("POST", "https://example.test")
-    )
+    return httpx.Response(200, json=payload, request=httpx.Request("POST", "https://example.test"))
 
 
 @pytest.mark.asyncio
@@ -126,9 +124,7 @@ async def test_sends_bearer_auth_header_and_inputs_payload(
 @pytest.mark.asyncio
 async def test_raises_on_http_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_post(self: httpx.AsyncClient, url: str, **kwargs: Any) -> httpx.Response:
-        return httpx.Response(
-            503, json={"error": "loading"}, request=httpx.Request("POST", url)
-        )
+        return httpx.Response(503, json={"error": "loading"}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 

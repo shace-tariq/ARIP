@@ -35,3 +35,6 @@ class CandidateRepository(OrgScopedRepository[Candidate]):
 
     def add(self, candidate: Candidate) -> None:
         self.session.add(candidate)
+
+    async def delete(self, candidate: Candidate) -> None:
+        await self.session.delete(candidate)

@@ -66,6 +66,13 @@ async def get_bytes(key: str) -> bytes:
         raise
 
 
+async def delete_object(key: str) -> None:
+    """Delete a stored object if it exists."""
+    settings = get_settings()
+    client = await get_client()
+    await client.storage.from_(settings.supabase_storage_bucket).remove([key])
+
+
 class StorageObjectNotFoundError(Exception):
     def __init__(self, key: str) -> None:
         self.key = key

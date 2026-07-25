@@ -43,7 +43,11 @@ class Candidate(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     structured: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
     parse_confidence: Mapped[float] = mapped_column(Float, default=0.0)
 
-    resume: Mapped[Resume] = relationship(back_populates="candidate")
+    # eager (selectin), matching skills/embeddings below — Milestone 4's
+    # suitability-model features need `resume.raw_text` (resume length,
+    # certifications, keyword overlap), and a plain lazy relationship would
+    # raise MissingGreenlet if accessed under AsyncSession without this.
+    resume: Mapped[Resume] = relationship(back_populates="candidate", lazy="selectin")
     skills: Mapped[list[CandidateSkill]] = relationship(
         back_populates="candidate", cascade="all, delete-orphan", lazy="selectin"
     )

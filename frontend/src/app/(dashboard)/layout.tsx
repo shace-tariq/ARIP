@@ -8,6 +8,7 @@
  * the app chrome (top bar with the current user + logout) around the page.
  */
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
 
@@ -32,9 +33,22 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen">
       <header className="flex items-center justify-between border-b border-black/10 px-6 py-3 dark:border-white/15">
-        <span className="text-sm font-semibold tracking-tight">
-          Talent Intelligence Platform
-        </span>
+        <div className="flex items-center gap-5">
+          <Link href="/dashboard" className="text-sm font-semibold tracking-tight">
+            Talent Intelligence Platform
+          </Link>
+          <nav className="flex items-center gap-3 text-sm">
+            <Link href="/resumes" className="opacity-70 hover:opacity-100">
+              Resumes
+            </Link>
+            <Link href="/jobs" className="opacity-70 hover:opacity-100">
+              Jobs
+            </Link>
+            <Link href="/matches" className="opacity-70 hover:opacity-100">
+              Match Results
+            </Link>
+          </nav>
+        </div>
         <div className="flex items-center gap-4 text-sm">
           <span className="opacity-70">{user.email}</span>
           <button

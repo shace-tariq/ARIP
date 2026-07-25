@@ -78,9 +78,7 @@ class Settings(BaseSettings):
 
     # ---- API ----
     frontend_origin: str = Field(default="https://arip-f227.vercel.app")
-    cors_origins: str = Field(
-        default="http://localhost:3000,https://arip-f227.vercel.app"
-    )
+    cors_origins: str = Field(default="http://localhost:3000,https://arip-f227.vercel.app")
 
     # ---- Auth / JWT (§14, M1) ----
     # NOTE: override jwt_secret in every real environment via env var.
