@@ -79,6 +79,14 @@ class Settings(BaseSettings):
     # ---- API ----
     frontend_origin: str = Field(default="https://arip-f227.vercel.app")
     cors_origins: str = Field(default="http://localhost:3000,https://arip-f227.vercel.app")
+    # Vercel gives every preview/branch deployment its own unique URL
+    # (https://<project>-<hash>-<team>.vercel.app) that changes on every
+    # push — a static `cors_origins` list can never enumerate them all, so
+    # CORSMiddleware's allow_origin_regex covers the whole pattern for this
+    # project instead. Empty disables it (only cors_origin_list applies).
+    cors_origin_regex: str = Field(
+        default=r"^https://arip-f227-[a-zA-Z0-9]+-shaces-projects\.vercel\.app$"
+    )
 
     # ---- Auth / JWT (§14, M1) ----
     # NOTE: override jwt_secret in every real environment via env var.

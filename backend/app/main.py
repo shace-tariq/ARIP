@@ -83,6 +83,10 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        # Covers Vercel's per-deployment preview URLs, which change on every
+        # push and can't be listed exactly in cors_origin_list (see its
+        # docstring in app.core.config).
+        allow_origin_regex=settings.cors_origin_regex or None,
         allow_credentials=True,  # required so the browser sends the refresh cookie
         allow_methods=["*"],
         allow_headers=["*"],
